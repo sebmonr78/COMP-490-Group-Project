@@ -26,6 +26,7 @@ slow loop falls behind by skipping frames rather than by queueing them:
 One lock guards what the loops share: the grid and the route.
 """
 
+import faulthandler
 import json
 import math
 import os
@@ -56,6 +57,10 @@ from delta.brain import (
     rooms as rooms_module,
 )
 from delta.wire import Closed, Outbox
+
+# Publishing that has not come round for this long is a stall (the window
+# says the brain stopped answering after 3 s): see _publish.
+PUBLISH_STALL = 3.0
 
 
 @dataclass
@@ -789,7 +794,25 @@ class Brain:
         saved_at = time.monotonic()
         every = float(self.settings.memory.get("autosave_seconds", 30.0))
 
+        # The stall recorder, as the window has: if this loop does not come
+        # round for PUBLISH_STALL seconds -- the window then says the brain
+        # stopped answering -- every thread's stack goes to the log, so the
+        # next silence names its cause. Re-armed once a second.
+        stall_log = open(config.path("outputs/logs/brain-stalls.log"), "a")
+        armed_at = last = time.monotonic()
+
         while self.running:
+            if time.monotonic() - armed_at >= 1.0:
+                faulthandler.dump_traceback_later(PUBLISH_STALL + 1.0, file=stall_log)
+                armed_at = time.monotonic()
+
+            gap, last = time.monotonic() - last, time.monotonic()
+
+            if gap >= PUBLISH_STALL:
+                stall_log.write(f"--- {time.strftime('%Y-%m-%d %H:%M:%S')} publishing stopped for {gap:.1f} s "
+                                f"(if over {PUBLISH_STALL + 1.0:.0f} s, every thread's stack is above)\n\n")
+                stall_log.flush()
+
             # Ten times a second -- as often as the cameras give it frames: the
             # window's drone marker and depth picture follow the brain at this
             # rate, and at 4 a second they jumped.
@@ -815,7 +838,10 @@ class Brain:
                 self.timing["publish"] = (time.monotonic() - started) * 1000.0
                 self._send_replica()
             except Closed:
+                faulthandler.cancel_dump_traceback_later()
                 return
+
+        faulthandler.cancel_dump_traceback_later()
 
     def _send_replica(self):
         """The replica, on its own and only now and then: it runs to a few

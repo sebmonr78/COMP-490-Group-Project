@@ -199,16 +199,36 @@ class Replica:
             self.version += 1
 
     def rebuild(self, node_poses):
-        """Redraw every cube from the kept views at their current poses."""
-        with self.lock:
-            self._clear()
+        """Redraw every cube from the kept views at their current poses.
 
-            for view in self.views:
+        Into fresh arrays, swapped in at the end: whoever reads meanwhile
+        gets the cubes as they were, at once. Holding the lock throughout,
+        a rebuild after a loop closure made the brain's publishing thread
+        wait on it -- 1.5 s at 435 views, growing with the map, and over 5 s
+        some minutes into a drive -- and the window said the brain had
+        stopped answering. Views are only ever added on the thread that
+        rebuilds; any added meanwhile from elsewhere are drawn in at the swap.
+        """
+        with self.lock:
+            views = list(self.views)
+
+        fresh = Replica(self.settings)
+
+        for view in views:
+            pose = view.world_from_base(node_poses)
+
+            if pose is not None:
+                fresh._integrate(view, pose)
+
+        with self.lock:
+            for view in self.views[len(views):]:
                 pose = view.world_from_base(node_poses)
 
                 if pose is not None:
-                    self._integrate(view, pose)
+                    fresh._integrate(view, pose)
 
+            self._slot, self._keys, self._seen, self._ceiling, self._colour, self._used = (
+                fresh._slot, fresh._keys, fresh._seen, fresh._ceiling, fresh._colour, fresh._used)
             self.version += 1
 
     def _integrate(self, view, world_from_base):
