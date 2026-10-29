@@ -14,9 +14,13 @@ floor, z up from it.
 
 import collections
 import copy
+import faulthandler
 import math
-import threading
+import multiprocessing
+import os
+import sys
 import time
+from multiprocessing import shared_memory
 
 import cv2
 import numpy as np
@@ -216,28 +220,80 @@ class OrbitView:
                 cv2.line(image, points[0], points[1], (38, 42, 52), 1, cv2.LINE_AA)
 
 
-class Painter:
-    """Draws an OrbitView's pictures on a thread of its own.
+# A picture taking longer than this is a painter stuck, not a slow one (the
+# slowest seen at 4K was under half a second): it is started again, up to
+# MAX_RESTARTS times.
+STUCK_SECONDS = 10.0
+MAX_RESTARTS = 5
 
-    A few hundred thousand cubes take 100-150 ms to draw at 4K, and the view
+
+class Painter:
+    """Draws an OrbitView's pictures in a process of its own.
+
+    A few hundred thousand cubes take 100-450 ms to draw at 4K, and the view
     changes every half metre the drone moves when it follows it: drawn in
-    the window's own loop, that took the whole simulation down with it. Here
-    the window asks for a picture whenever the cubes or the view changed,
-    and always shows the newest one finished; asked again before one is
-    done, only the newest request is drawn next. NumPy lets go of Python's
-    lock for the heavy parts, so the two really do run side by side.
+    the window's own loop, that took the whole simulation down with it.
+
+    On a thread of the window's it froze everything instead. On 28 Oct the
+    painter thread ran at 100% for over ten minutes while the window's loop
+    and the thread reading the brain's messages waited on Python's lock and
+    never moved: the window would not even close, 15 MB of the brain's news
+    piled up unread, and the brain, blocked sending more, stopped too. A
+    process has a lock of its own: whatever a picture does in there, the
+    window goes on.
+
+    The window asks whenever the cubes or the view changed and always shows
+    the newest picture finished. One is drawn at a time; asked again before
+    it is done, only the newest request is drawn next. The cubes go over in
+    shared memory, and only when they changed; the picture comes back the
+    same way. A picture that takes over STUCK_SECONDS gets the process
+    started again, and what it was doing written to `stall_log`.
     """
 
-    def __init__(self):
-        self._asked = None             # what the newest request was for
-        self._job = None               # (view, centres, colours, size, voxel)
-        self._done = None              # (view it was drawn from, picture)
-        self._wake = threading.Condition()
+    def __init__(self, stall_log=None):
+        self.stall_log = str(stall_log) if stall_log else ""
         # (ms drawing it, ms from asked to ready) per picture, for --profile:
         # the second is what a drag waits for, queueing behind the picture
         # already being drawn included.
         self.timings = collections.deque(maxlen=500)
-        threading.Thread(target=self._run, daemon=True).start()
+        self.trouble = collections.deque()     # what went wrong, for the window to say
+        self._asked = None             # what the newest request was for
+        self._waiting = None           # the newest request, not sent yet
+        self._busy = None              # (view, size, asked, sent) of the one being drawn
+        self._done = None              # (view it was drawn from, picture)
+        self._cubes = None             # shared memory with the cubes the process has...
+        self._cubes_version = None     # ...and which cubes they are
+        self._picture = None           # shared memory the pictures come back in
+        self.restarts = 0
+        self._start()
+
+    def _start(self):
+        context = multiprocessing.get_context("spawn")
+        self._connection, child = context.Pipe()
+        self._process = context.Process(target=_paint, args=(child, self.stall_log),
+                                        daemon=True, name="delta-painter")
+
+        # Its NumPy on one thread: the cubes times the camera's rotation is
+        # a few milliseconds, and twenty idle OpenBLAS workers per process
+        # are what made RTAB-Map spin. (Set while it starts, which is when a
+        # spawned process takes its environment; the window's own NumPy is
+        # loaded already and keeps what it has.)
+        saved = {name: os.environ.get(name) for name in ONE_THREAD}
+        os.environ.update(ONE_THREAD)
+
+        try:
+            self._process.start()
+        finally:
+            for name, value in saved.items():
+                if value is None:
+                    os.environ.pop(name, None)
+                else:
+                    os.environ[name] = value
+
+        child.close()
+        self._ready = False
+        self._busy = None
+        self._cubes_version = None     # a new process has none
 
     def ask(self, view, centres, colours, size, voxel=0.05, version=None):
         key = (version, tuple(size), view.yaw, view.pitch, view.distance, tuple(view.target.tolist()))
@@ -246,25 +302,173 @@ class Painter:
             return
 
         self._asked = key
-
-        with self._wake:
-            self._job = (view.snapshot(), centres, colours, tuple(size), voxel, time.perf_counter())
-            self._wake.notify()
+        self._waiting = (view.snapshot(), centres, colours, tuple(size), voxel, version, time.perf_counter())
+        self._pump()
 
     def latest(self):
         """(the view it was drawn from, the picture), or None before the
         first is done."""
+        self._pump()
         return self._done
 
-    def _run(self):
-        while True:
-            with self._wake:
-                while self._job is None:
-                    self._wake.wait()
+    def close(self):
+        try:
+            self._connection.send(None)
+            self._process.join(timeout=2)
+        except (OSError, EOFError, ValueError):
+            pass
 
-                (view, centres, colours, size, voxel, asked), self._job = self._job, None
+        if self._process.is_alive():
+            self._process.kill()
 
-            started = time.perf_counter()
-            self._done = (view, view._draw_cubes(centres, colours, size, voxel))
-            ready = time.perf_counter()
-            self.timings.append((1000.0 * (ready - started), 1000.0 * (ready - asked)))
+        for memory in (self._cubes, self._picture):
+            if memory is not None:
+                memory.close()
+                memory.unlink()
+
+    # -----------------------------------------------------------------
+
+    def _pump(self):
+        """Collect a finished picture, and send the newest request if the
+        process is free. Never waits."""
+        if self.restarts > MAX_RESTARTS:
+            return
+
+        try:
+            while self._connection.poll():
+                message = self._connection.recv()
+
+                if message == "ready":
+                    self._ready = True
+                elif self._busy is not None:
+                    view, (width, height), asked, _ = self._busy
+                    picture = np.ndarray((height, width, 3), np.uint8, self._picture.buf).copy()
+                    self._done, self._busy = (view, picture), None
+                    self.timings.append((message, 1000.0 * (time.perf_counter() - asked)))
+        except (EOFError, OSError) as error:
+            self._restart(f"the 3D panel's painter stopped ({error!r}); started it again")
+            return
+
+        if self._busy is not None and time.perf_counter() - self._busy[3] > STUCK_SECONDS:
+            self._restart(f"the 3D panel took over {STUCK_SECONDS:.0f} s on one picture; "
+                          f"started its painter again (what it was doing: {self.stall_log or 'stderr'})")
+            return
+
+        if self._ready and self._busy is None and self._waiting is not None:
+            self._send(*self._waiting)
+            self._waiting = None
+
+    def _send(self, view, centres, colours, size, voxel, version, asked):
+        width, height = size
+        cubes = None
+
+        # The cubes only when they are not the ones it has: 15 bytes a cube,
+        # copied in a few milliseconds, every few seconds at most.
+        if version is None or version != self._cubes_version:
+            count = len(centres)
+            self._cubes = _big_enough(self._cubes, max(1, count) * 15)
+            np.ndarray((count, 3), np.float32, self._cubes.buf)[:] = centres
+            np.ndarray((count, 3), np.uint8, self._cubes.buf, 12 * count)[:] = colours
+            cubes = (self._cubes.name, count)
+            self._cubes_version = version
+
+        self._picture = _big_enough(self._picture, width * height * 3)
+        self._connection.send((view.yaw, view.pitch, view.distance, view.target.tolist(),
+                               (width, height), voxel, cubes, self._picture.name))
+        self._busy = (view, (width, height), asked, time.perf_counter())
+
+    def _restart(self, why):
+        self.restarts += 1
+
+        # One that cannot even start (a broken install) would be started
+        # sixty times a second: after a few, the panel just stays as it is.
+        if self.restarts > MAX_RESTARTS:
+            why = f"{why.split(';')[0]}; given up after {MAX_RESTARTS} restarts, the 3D panel stays as it is"
+
+        self.trouble.append(why)
+        print(f"[3D panel] {why}", flush=True)
+
+        if self.stall_log:
+            with open(self.stall_log, "a") as log:
+                log.write(f"--- {time.strftime('%Y-%m-%d %H:%M:%S')} {why}\n\n")
+
+        if self._process.is_alive():
+            self._process.kill()
+
+        self._process.join(timeout=2)
+        self._connection.close()
+        self._asked = None             # the next ask is sent again, whatever it is
+
+        if self.restarts <= MAX_RESTARTS:
+            self._start()
+
+
+ONE_THREAD = {name: "1" for name in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS")}
+
+
+def _big_enough(memory, size):
+    """`memory` if it holds `size` bytes, or else new shared memory half as
+    big again (the old one is let go: the process lets go of its own view
+    of it when it is told the new one's name)."""
+    if memory is not None and memory.size >= size:
+        return memory
+
+    if memory is not None:
+        memory.close()
+        memory.unlink()
+
+    return shared_memory.SharedMemory(create=True, size=int(size * 1.5) + 4096)
+
+
+def _paint(connection, stall_log):
+    """The painter process: a view and the cubes in, the picture out."""
+    stalls = open(stall_log, "a") if stall_log else sys.stderr
+    view = OrbitView()
+    attached = {}                      # "cubes" / "picture" -> its shared memory
+    centres = colours = None
+    connection.send("ready")
+
+    def attach(role, name):
+        memory = attached.get(role)
+
+        if memory is None or memory.name != name:
+            attached[role] = shared_memory.SharedMemory(name=name)
+
+            if memory is not None:
+                memory.close()
+
+        return attached[role]
+
+    while True:
+        try:
+            message = connection.recv()
+        except (EOFError, OSError):
+            break
+
+        if message is None:
+            break
+
+        yaw, pitch, distance, target, (width, height), voxel, cubes, picture = message
+
+        if cubes is not None:
+            name, count = cubes
+            # The old cubes' arrays first: shared memory with a view on it
+            # cannot close.
+            centres = colours = None
+            memory = attach("cubes", name)
+            centres = np.ndarray((count, 3), np.float32, memory.buf)
+            colours = np.ndarray((count, 3), np.uint8, memory.buf, 12 * count)
+
+        view.yaw, view.pitch, view.distance = yaw, pitch, distance
+        view.target = np.asarray(target, np.float32)
+
+        # Stuck for longer than the window will wait: where, to the log,
+        # before the window stops this process.
+        faulthandler.dump_traceback_later(STUCK_SECONDS * 0.8, file=stalls)
+        started = time.perf_counter()
+        image = view._draw_cubes(centres, colours, (width, height), voxel)
+        drawing = 1000.0 * (time.perf_counter() - started)
+        faulthandler.cancel_dump_traceback_later()
+
+        np.ndarray((height, width, 3), np.uint8, attach("picture", picture).buf)[:] = image
+        connection.send(drawing)

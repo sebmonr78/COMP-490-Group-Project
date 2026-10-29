@@ -646,6 +646,7 @@ class Examiner:
             "f_score": round(2 * precision * completeness / max(precision + completeness, 1e-9), 3),
             "pose_error_m": round(self._pose_error(self.brain.state)[0], 3) if self.brain.state and self._pose_error(self.brain.state) else None,
             "ceiling": self._score_ceiling(info),
+            "ceiling_off": self._score_ceiling_off(index, cubes, to_truth, info),
         }
         print(f"[replica] {json.dumps(result)}", flush=True)
 
@@ -671,6 +672,58 @@ class Examiner:
         picture[pixels(cubes[to_truth < 0.05])] = (80, 200, 90)
         picture[pixels(cubes[to_truth >= 0.05])] = (40, 40, 230)
         cv2.imwrite(str(folder / "replica" / f"{name}.png"), picture)
+
+    def _score_ceiling_off(self, index, cubes, to_truth, info):
+        """How well the panel's "ceiling off" view takes the ceiling off,
+        and only the ceiling. `index` and `info` are the replica being
+        scored (the brain may have sent a newer one since: read it once);
+        `cubes` are its cubes in the true frame; `to_truth`, each one's
+        distance to the nearest true surface. Over
+        1.4 m, a cube is
+
+            ceiling     within 10 cm of the true ceiling over it
+            floating    not within 5 cm of any true surface: with Depth
+                        Anything, mostly ceiling put at the wrong height
+            real        on a true surface and over 30 cm under the ceiling:
+                        a wall, a wardrobe -- to keep
+
+        Counted as shown and hidden by the cut, with the old cut alone (the
+        brain's ceiling height) beside it for comparison. The true ceiling
+        is a ray straight up from 1.4 m at the middle of each 0.5 m patch.
+        """
+        centres = (index.astype(np.float32) + 0.5) * float(info["voxel"])
+        shown = self._replica_keep(centres, info, "ceiling")
+        old = self._replica_keep(centres, info.copy() | {"ceiling_cube": None}, "ceiling")
+
+        high = cubes[:, 2] > 1.4
+        rows = np.flatnonzero(high)
+        patches, inverse = np.unique(np.floor(cubes[rows, :2] / 0.5).astype(np.int64), axis=0, return_inverse=True)
+        heights = np.full(len(patches), np.nan, np.float32)
+
+        for i, patch in enumerate(patches):
+            true = self._true_ceiling((patch + 0.5) * 0.5)
+
+            if true is not None:
+                heights[i] = true
+
+        true_ceiling = np.full(len(cubes), np.nan, np.float32)
+        true_ceiling[rows] = heights[inverse.reshape(-1)]
+
+        known = high & ~np.isnan(true_ceiling)
+        kinds = {
+            "ceiling": known & (np.abs(cubes[:, 2] - true_ceiling) <= 0.10),
+            "floating": high & (to_truth >= 0.05),
+            "real": known & (to_truth < 0.05) & (cubes[:, 2] < true_ceiling - 0.3),
+        }
+        result = {}
+
+        for kind, which in kinds.items():
+            count = int(which.sum())
+            result[kind] = {"cubes": count,
+                            "shown": int((which & shown).sum()),
+                            "shown_old_cut": int((which & old).sum())}
+
+        return result
 
     def _score_ceiling(self, info):
         """The brain's ceiling against the real one: for every patch the

@@ -203,11 +203,19 @@
    "_comment": [
     "The ceiling, from the cubes (replica.find_ceiling): in each cell x cell",
     "patch, the highest 5 cm layer above `lowest` metres holding at least",
-    "min_cubes cubes (a whole layer of a 0.5 m patch is 100)."
+    "min_cubes cubes (a whole layer of a 0.5 m patch is 100).",
+    "",
+    "Which points ARE ceiling, view by view (replica.make_view): above",
+    "`lowest`, on a surface facing down -- its normal's up part below",
+    "-facing_down (0.7: within 45 degrees of straight down). A pixel whose",
+    "neighbours are more than edge x its depth away is on an edge between",
+    "surfaces, and is not. The window takes ceiling cubes off."
    ],
    "cell": 0.5,
    "lowest": 1.4,
-   "min_cubes": 30
+   "min_cubes": 30,
+   "facing_down": 0.7,
+   "edge": 0.15
   }
  },
  "rooms": {

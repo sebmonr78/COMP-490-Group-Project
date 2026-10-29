@@ -54,6 +54,7 @@ Keys:
 import argparse
 import collections
 import contextlib
+import faulthandler
 import math
 import os
 import signal
@@ -165,9 +166,15 @@ CHASE_PITCH = -22.0                 # the free camera's starting tilt
 FPS_CAP = 60
 BACKGROUND = (14, 16, 20)
 
+# A loop that has not come round for this long is a freeze: the window says
+# so, and what every thread was doing goes to outputs/logs/window-stalls.log.
+# A freeze used to leave nothing behind but a window that would not close.
+STALL_SECONDS = 5.0
+
 # The replica panel takes the ceiling off so the rooms can be seen into, like
-# a dollhouse: every cube within CEILING_MARGIN of the ceiling the BRAIN found
-# over it (or above) is not drawn -- the brain keeps them all. [ and ] step
+# a dollhouse: every cube the BRAIN says is ceiling, and every cube within
+# CEILING_MARGIN of the ceiling height it found over it (or above), is not
+# drawn -- the brain keeps them all. [ and ] step
 # through, from low to high: a flat cut at any height, the ceiling off (the
 # start), and everything drawn.
 CEILING_MARGIN = 0.15
@@ -371,7 +378,9 @@ class DroneApp(Examiner):
         self.show_truth = True
         self.show_rooms = True
         self.orbit = OrbitView()
-        self.painter = Painter()           # draws the replica on its own thread
+        (PROJECT_ROOT / "outputs" / "logs").mkdir(parents=True, exist_ok=True)
+        # Draws the replica in a process of its own (see view3d.Painter).
+        self.painter = Painter(stall_log=PROJECT_ROOT / "outputs" / "logs" / "painter-stalls.log")
         self.watch = Stopwatch()
         self.monitor = Monitor()       # memory, CPU, GPU, every 2 s
         self.replica_cut = "ceiling"   # a height, "ceiling", or None: all
@@ -496,12 +505,34 @@ class DroneApp(Examiner):
 
         timer = self.timer = pygame.time.Clock()
 
+        # The freeze recorder: faulthandler's own thread, which needs nothing
+        # from Python, writes every thread's stack if the loop has not re-armed
+        # it for STALL_SECONDS -- even when a thread is sitting on Python's
+        # lock. Re-armed once a second, not every loop (arming starts a
+        # thread), so it is given a second more.
+        stall_log = open(PROJECT_ROOT / "outputs" / "logs" / "window-stalls.log", "a")
+        armed_at = 0.0
+
         while self.running:
+            if time.monotonic() - armed_at >= 1.0:
+                faulthandler.dump_traceback_later(STALL_SECONDS + 1.0, file=stall_log)
+                armed_at = time.monotonic()
+
             # At most a tenth of a second per step: when the sim stalls (the GPU
             # busy with depth), time slows rather than the wearer teleporting a
             # metre between two camera frames -- which no real camera sees.
             with self.watch.part("waiting"):
-                dt = min(timer.tick(FPS_CAP) / 1000.0, 0.1)
+                gap = timer.tick(FPS_CAP) / 1000.0
+                dt = min(gap, 0.1)
+
+            if gap >= STALL_SECONDS:
+                stall_log.write(f"--- {time.strftime('%Y-%m-%d %H:%M:%S')} the window's loop stopped "
+                                f"for {gap:.1f} s (if over {STALL_SECONDS + 1.0:.0f} s, every thread's stack "
+                                "while it was stopped is above)\n\n")
+                stall_log.flush()
+                self.note(f"The window stopped for {gap:.0f} s; what it was doing is in "
+                          "outputs/logs/window-stalls.log.")
+
             self.clock += dt
             self.watch.tick()
 
@@ -528,12 +559,16 @@ class DroneApp(Examiner):
                 self.screenshot()
                 self.next_screenshot = self.clock + self.args.screenshots
 
+        faulthandler.cancel_dump_traceback_later()
+        stall_log.close()
+
         if self.brain is not None:
             self.brain.close()
 
         if self.cameras is not None:
             self.cameras.close()
 
+        self.painter.close()
         self.world.close()
         pygame.quit()
 
@@ -1227,6 +1262,9 @@ class DroneApp(Examiner):
         # (Before the first is done, a blank one.)
         picture = self.painter.latest() or (self.orbit, np.zeros((size[1], size[0], 3), np.uint8))
 
+        while self.painter.trouble:
+            self.note(self.painter.trouble.popleft())
+
         if self._replica_picture is None or self._replica_picture[0] is not picture[1]:
             surface = pygame.surfarray.make_surface(np.transpose(picture[1], (1, 0, 2)))
             self._replica_picture = (picture[1], pygame.transform.smoothscale(surface, (PANEL, TOP)))
@@ -1278,19 +1316,31 @@ class DroneApp(Examiner):
 
         index, colour, info = replica
         centres = (index.astype(np.float32) + 0.5) * float(info["voxel"])
+        keep = self._replica_keep(centres, info, self.replica_cut)
 
-        if self.replica_cut == "ceiling":
-            limit = self._ceiling_over(centres[:, :2], info)
-
-            if limit is not None:
-                keep = centres[:, 2] < limit - CEILING_MARGIN
-                centres, colour = centres[keep], colour[keep]
-        elif self.replica_cut is not None:
-            keep = centres[:, 2] < self.replica_cut
+        if keep is not None:
             centres, colour = centres[keep], colour[keep]
 
         self._replica_shown = (key, centres, colour)
         return centres, colour
+
+    def _replica_keep(self, centres, info, cut):
+        """Which cubes the panel shows with this cut, or None for all."""
+        if cut == "ceiling":
+            # The cubes the brain says are ceiling (facing down, high up),
+            # and anything at or over the ceiling height it found.
+            keep = np.ones(len(centres), bool)
+            limit = self._ceiling_over(centres[:, :2], info)
+
+            if limit is not None:
+                keep &= centres[:, 2] < limit - CEILING_MARGIN
+
+            if info.get("ceiling_cube") is not None:
+                keep &= info["ceiling_cube"] == 0
+
+            return keep
+
+        return None if cut is None else centres[:, 2] < cut
 
     @staticmethod
     def _ceiling_over(xy, info):

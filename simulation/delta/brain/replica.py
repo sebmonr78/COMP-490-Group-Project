@@ -19,6 +19,13 @@ are made. Two things carried over from the 2D map:
     Heights are above the floor, as everywhere else in the brain: the floor
     is z = 0, whatever the drone's altitude when it looked.
 
+Each point also says whether it is ceiling: high up, on a surface facing
+down, as worked out in its own view (make_view). A cube is ceiling when most
+of what was seen in it was. The window takes those off to look into the
+rooms. Height alone could not tell: with Depth Anything a 2.78 m ceiling
+came out anywhere from 1.8 to over 3 m, view by view, while each view still
+had it facing down.
+
 The cubes are kept in a dict from a packed (x, y, z) index to a slot in a
 few growing arrays, so adding a view costs only the cubes it touches.
 
@@ -51,6 +58,7 @@ class View:
     anchor_from_base: np.ndarray     # 4x4
     points: np.ndarray               # N x 3 float16: forward, left, up-from-floor
     colours: np.ndarray              # N x 3 uint8, RGB
+    ceiling: np.ndarray = None       # N bool: ceiling; None for views saved before there was
 
     def world_from_base(self, node_poses):
         if self.anchor not in node_poses:
@@ -84,6 +92,7 @@ def make_view(depth, K, rgb, lens_height, settings, anchor=0, anchor_from_base=N
 
     above_floor = lens_height + up
     keep = (d > 0.1) & (np.hypot(forward, left) < float(settings.max_range)) & (above_floor < float(settings.max_height))
+    ceiling = _faces_down(forward, left, up, d, settings.ceiling) & (above_floor > float(settings.ceiling.lowest))
 
     # The colour at the same place in the picture.
     rows = np.clip(((v + 0.5) * rgb.shape[0] / height).astype(np.int32), 0, rgb.shape[0] - 1)
@@ -91,6 +100,7 @@ def make_view(depth, K, rgb, lens_height, settings, anchor=0, anchor_from_base=N
 
     points = np.stack([forward[keep], left[keep], above_floor[keep]], axis=1)
     colours = rgb[rows[keep], cols[keep]][:, :3].astype(np.float32)
+    ceiling = ceiling[keep].astype(np.float32)
 
     # Thinned to one point per `thin`-metre cell, the average of what fell in
     # it: the floor right in front of the camera is hit by thousands of
@@ -104,13 +114,44 @@ def make_view(depth, K, rgb, lens_height, settings, anchor=0, anchor_from_base=N
     inverse = inverse.reshape(-1)
     mean_points = _sums(inverse, points, len(counts)) / counts[:, None]
     mean_colours = _sums(inverse, colours, len(counts)) / counts[:, None]
+    mostly_ceiling = np.bincount(inverse, ceiling, len(counts)) * 2 > counts
 
     return View(
         anchor=anchor,
         anchor_from_base=np.eye(4) if anchor_from_base is None else anchor_from_base,
         points=mean_points.astype(np.float16),
         colours=np.clip(mean_colours, 0, 255).astype(np.uint8),
+        ceiling=mostly_ceiling,
     )
+
+
+def _faces_down(forward, left, up, d, settings):
+    """Which depth pixels lie on a surface facing down at the camera -- a
+    ceiling, the underside of a shelf -- from the pixels either side.
+
+    The surface's normal is the cross product of its slopes across and down
+    the picture, turned to face the camera. Facing down: its up part below
+    -settings.facing_down (0.7: within 45 degrees of straight down). Where
+    the neighbours are far apart for their depth the pixel is on an edge
+    between two surfaces, with no slope to speak of: not ceiling.
+
+    The slopes run to the picture's edges (one-sided there): its top row is
+    the nearest ceiling the camera sees, and leaving it out left a stripe of
+    ceiling behind from every view.
+    """
+    p = np.stack([forward, left, up], axis=-1)
+    # Neighbour to neighbour, as from the pixel either side.
+    across = 2.0 * np.gradient(p, axis=1)
+    down = 2.0 * np.gradient(p, axis=0)
+
+    normal = np.cross(across, down)
+    length = np.linalg.norm(normal, axis=-1)
+    towards = np.where(np.sum(normal * p, axis=-1) > 0, -1.0, 1.0)
+    facing_up = towards * normal[..., 2] / np.maximum(length, 1e-9)
+
+    jump = float(settings.edge) * d
+    smooth = (np.linalg.norm(across, axis=-1) < jump) & (np.linalg.norm(down, axis=-1) < jump) & (length > 0)
+    return smooth & (facing_up < -float(settings.facing_down))
 
 
 class Replica:
@@ -130,6 +171,7 @@ class Replica:
         self._slot = {}
         self._keys = np.zeros(1024, np.int64)
         self._seen = np.zeros(1024, np.int32)
+        self._ceiling = np.zeros(1024, np.int32)       # how many of those were ceiling
         self._colour = np.zeros((1024, 3), np.int64)
         self._used = 0
 
@@ -204,6 +246,9 @@ class Replica:
         self._seen[slots] += counts.astype(np.int32)
         self._colour[slots] += colour
 
+        if view.ceiling is not None:
+            self._ceiling[slots] += np.bincount(inverse.reshape(-1), view.ceiling, len(unique)).astype(np.int32)
+
     def _grow(self, needed):
         if needed <= len(self._keys):
             return
@@ -211,30 +256,36 @@ class Replica:
         size = max(needed, 2 * len(self._keys))
         self._keys = np.resize(self._keys, size)
         self._seen = np.concatenate([self._seen, np.zeros(size - len(self._seen), np.int32)])
+        self._ceiling = np.concatenate([self._ceiling, np.zeros(size - len(self._ceiling), np.int32)])
         self._colour = np.concatenate([self._colour, np.zeros((size - len(self._colour), 3), np.int64)])
 
     # -----------------------------------------------------------------
     # Reading
     # -----------------------------------------------------------------
 
-    def cloud(self):
+    def cloud(self, ceiling=False):
         """(centres N x 3 float32 in metres, colours N x 3 uint8) of every
-        cube seen at least min_seen times."""
+        cube seen at least min_seen times -- and, if `ceiling`, N bools:
+        which are ceiling (more than half of what was seen in it was)."""
         with self.lock:
             used = self._used
             keep = self._seen[:used] >= self.min_seen
             keys = self._keys[:used][keep]
             colour = self._colour[:used][keep] / np.maximum(self._seen[:used][keep], 1)[:, None]
+            is_ceiling = self._ceiling[:used][keep] * 2 > self._seen[:used][keep]
 
         centres = (_unpack(keys).astype(np.float32) + 0.5) * self.voxel
-        return centres, np.clip(colour, 0, 255).astype(np.uint8)
+        colours = np.clip(colour, 0, 255).astype(np.uint8)
+        return (centres, colours, is_ceiling) if ceiling else (centres, colours)
 
     def memory(self):
         """(cubes MB, views MB): the cube arrays and their index -- about
         100 bytes a cube in a Python dict -- and the kept views."""
         with self.lock:
-            cubes = (self._keys.nbytes + self._seen.nbytes + self._colour.nbytes + 100 * len(self._slot)) / 1e6
-            views = sum(v.points.nbytes + v.colours.nbytes for v in self.views) / 1e6
+            cubes = (self._keys.nbytes + self._seen.nbytes + self._ceiling.nbytes + self._colour.nbytes
+                     + 100 * len(self._slot)) / 1e6
+            views = sum(v.points.nbytes + v.colours.nbytes + (0 if v.ceiling is None else v.ceiling.nbytes)
+                        for v in self.views) / 1e6
 
         return cubes, views
 
@@ -259,20 +310,25 @@ class Replica:
             lengths=lengths,
             points=np.concatenate([v.points for v in views]) if views else np.zeros((0, 3), np.float16),
             colours=np.concatenate([v.colours for v in views]) if views else np.zeros((0, 3), np.uint8),
+            ceiling=(np.concatenate([np.zeros(len(v.points), bool) if v.ceiling is None else v.ceiling
+                                     for v in views]) if views else np.zeros(0, bool)),
         )
 
     def load(self, path):
         """Last session's views. Drawn at the next rebuild, once RTAB-Map
-        has put its nodes back where they belong."""
+        has put its nodes back where they belong. (Views saved before points
+        said whether they were ceiling come back saying none are.)"""
         data = np.load(path)
         splits = np.cumsum(data["lengths"])[:-1]
+        ceiling = (np.split(data["ceiling"], splits) if "ceiling" in data.files
+                   else [None] * len(data["lengths"]))
 
         with self.lock:
             self.views = [
-                View(int(a), pose, p, c)
-                for a, pose, p, c in zip(
+                View(int(a), pose, p, c, ceiling)
+                for a, pose, p, c, ceiling in zip(
                     data["anchors"], data["anchor_from_base"],
-                    np.split(data["points"], splits), np.split(data["colours"], splits),
+                    np.split(data["points"], splits), np.split(data["colours"], splits), ceiling,
                 )
             ]
 

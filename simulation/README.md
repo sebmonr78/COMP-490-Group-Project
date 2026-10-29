@@ -639,6 +639,9 @@ harmless.
 | Window opens black, or everything is slow | rendering on the CPU | `echo $GALLIUM_DRIVER` must say `d3d12` (section 9) |
 | Drone will not take off | no room overhead | drive it out from under the furniture and press `1` again |
 | "Waiting for the brain..." never ends | the brain failed to start | read `outputs/logs/brain.log` |
+| "The window stopped for N s" | something held the window's loop | `outputs/logs/window-stalls.log` has what every thread was doing; paste it |
+| "the 3D panel ... started its painter again" | a 3D picture took over 10 s | `outputs/logs/painter-stalls.log` has where; the window carries on |
+| A window that will not close | it is frozen and cannot run its own Esc or X | `pkill -9 -f demo/run_drone.py`; the brain still saves the map |
 | `Another DELTA brain is already running` | a second run was started | close the other window first; two runs share one port |
 | `No RTAB-Map bridge` | the bridge was never compiled | `bash setup/setup_rtabmap.sh` |
 | No map appears | the floor was never seen, so depth had no scale | drive where the floor is in view |

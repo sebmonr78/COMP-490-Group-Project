@@ -581,6 +581,54 @@ def the_brain_knows_how_high_the_ceiling_is():
     return f"ceiling over the drone {here:.2f} m (true 2.40); wall alone: none; wardrobe under it: 2.40"
 
 
+def the_ceiling_is_told_from_the_walls():
+    """A camera 15 cm up, a 2.4 m ceiling, a wall 3 m ahead: the ceiling's
+    cubes say they are ceiling, the wall's and the floor's do not -- also
+    when bad depth puts the ceiling 45 cm too high, as Depth Anything does,
+    because it still faces down. And a saved replica remembers which."""
+    import tempfile
+
+    from delta.brain import replica as replica_module
+
+    settings = brain_config.load().replica
+    lens = 0.15
+    room = _room(lens, ceiling=2.4 - lens)
+    depth = np.minimum(room.depth, 3.0).astype(np.float32)
+    rgb = np.zeros(depth.shape + (3,), np.uint8)
+    found = {}
+
+    # Bad depth: everything on the ceiling 20% too far, so 2.25 m over the
+    # lens comes out 2.7 m over it -- the ceiling at 2.85 m.
+    too_far = depth.copy()
+    on_ceiling = (np.arange(depth.shape[0])[:, None] < depth.shape[0] / 2) & (depth < 3.0)
+    too_far[on_ceiling] *= 1.2
+
+    for name, d, height in (("true", depth, 2.4), ("too high", too_far, 2.85)):
+        replica = replica_module.Replica(settings)
+        replica.add(replica_module.make_view(d, room.K, rgb, lens, settings, anchor=1), np.eye(4))
+        centres, _, is_ceiling = replica.cloud(ceiling=True)
+
+        ceiling = (np.abs(centres[:, 2] - height) < 0.08) & (centres[:, 0] < 2.9)
+        wall = (np.abs(centres[:, 0] - 3.0) < 0.06) & (centres[:, 2] > 0.1) & (centres[:, 2] < 2.3)
+        floor = centres[:, 2] < 0.1
+
+        assert ceiling.sum() > 100 and wall.sum() > 100, f"{name}: {ceiling.sum()} ceiling, {wall.sum()} wall cubes"
+        assert is_ceiling[ceiling].mean() > 0.9, f"{name}: only {is_ceiling[ceiling].mean():.0%} of the ceiling is ceiling"
+        assert is_ceiling[wall].mean() < 0.05, f"{name}: {is_ceiling[wall].mean():.0%} of the wall is ceiling"
+        assert not is_ceiling[floor].any(), f"{name}: floor taken for ceiling"
+        found[name] = (is_ceiling[ceiling].mean(), is_ceiling[wall].mean())
+
+    with tempfile.TemporaryDirectory() as folder:
+        replica.save(f"{folder}/replica.npz")
+        again = replica_module.Replica(settings)
+        again.load(f"{folder}/replica.npz")
+        again.rebuild({1: np.eye(4)})
+
+    assert np.array_equal(again.cloud(ceiling=True)[2], is_ceiling), "the saved replica forgot which cubes are ceiling"
+
+    return ", ".join(f"{name}: ceiling {c:.0%} ceiling, wall {w:.0%}" for name, (c, w) in found.items()) + "; kept on saving"
+
+
 # ---------------------------------------------------------------------
 # Height, from the rangefinder
 # ---------------------------------------------------------------------
@@ -826,6 +874,7 @@ TESTS = [
     a_loop_closure_redraws_the_map,
     the_replica_puts_a_red_wall_where_it_is,
     the_brain_knows_how_high_the_ceiling_is,
+    the_ceiling_is_told_from_the_walls,
     the_height_survives_flying_over_a_table,
     something_low_at_the_edge_of_the_cone_leaves_no_trace,
     climbing_up_stairs_is_not_taken_for_floor,

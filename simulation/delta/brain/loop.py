@@ -55,7 +55,7 @@ from delta.brain import (
     resources as resources_module,
     rooms as rooms_module,
 )
-from delta.wire import Closed
+from delta.wire import Closed, Outbox
 
 
 @dataclass
@@ -120,6 +120,10 @@ class Rate:
 class Brain:
     def __init__(self, link, hello, settings, rig):
         self.link = link
+        # Everything to the window goes through here, so the brain never
+        # waits for the window to read (wire.Outbox): a frozen window once
+        # stopped the brain's publishing, and its autosave with it.
+        self.outbox = Outbox(link, newest_only=("state", "replica"))
         self.settings = settings
         self.rig = rig
         self.lock = threading.RLock()
@@ -363,7 +367,7 @@ class Brain:
                 target=self._guarded(loop), daemon=True, name=loop.__name__
             ).start()
 
-        self.link.send("ready", {})
+        self.outbox.send("ready", {})
 
         try:
             while self.running:
@@ -777,7 +781,7 @@ class Brain:
         print(text, flush=True)
 
         try:
-            self.link.send("status", {"text": text})
+            self.outbox.send("status", {"text": text})
         except Closed:
             pass
 
@@ -807,7 +811,7 @@ class Brain:
             fields, arrays = self._snapshot()
 
             try:
-                self.link.send("state", fields, arrays)
+                self.outbox.send("state", fields, arrays)
                 self.timing["publish"] = (time.monotonic() - started) * 1000.0
                 self._send_replica()
             except Closed:
@@ -816,7 +820,8 @@ class Brain:
     def _send_replica(self):
         """The replica, on its own and only now and then: it runs to a few
         hundred thousand cubes, too much to send with every state. Sent as
-        whole-cube indices (int16: 1.6 km either way at 5 cm) and colours."""
+        whole-cube indices (int16: 1.6 km either way at 5 cm), colours, and
+        which cubes are ceiling (one byte each)."""
         every = float(self.settings.replica.every_seconds)
 
         if self.replica.version == self._replica_sent or time.monotonic() - self._replica_at < every:
@@ -824,7 +829,7 @@ class Brain:
 
         started = self._replica_at = time.monotonic()
         self._replica_sent = self.replica.version
-        centres, colours = self.replica.cloud()
+        centres, colours, is_ceiling = self.replica.cloud(ceiling=True)
         voxel = self.replica.voxel
 
         # Nothing to send yet -- and an empty array cannot be sent at all.
@@ -835,13 +840,14 @@ class Brain:
         # the drone can fly anywhere, and what the window takes off.
         self.ceiling = replica_module.find_ceiling(centres, voxel, self.settings.replica.ceiling)
 
-        self.link.send(
+        self.outbox.send(
             "replica",
             {"voxel": voxel, "epoch": self.epoch, "views": len(self.replica.views),
              "ceiling_origin": [float(v) for v in self.ceiling.origin],
              "ceiling_cell": self.ceiling.cell},
             {"index": np.floor(centres / voxel).astype(np.int16), "colour": colours,
-             "ceiling": self.ceiling.heights.astype(np.float16)},
+             "ceiling": self.ceiling.heights.astype(np.float16),
+             "ceiling_cube": is_ceiling.astype(np.uint8)},
         )
         self.timing.update(replica_send=(time.monotonic() - started) * 1000.0)
 
