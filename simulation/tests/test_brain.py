@@ -235,9 +235,11 @@ def every_setting_the_code_reads_exists():
 
 # What the drone's own hardware measures, and so all a frame may carry
 # besides oracle fields: the clock, the IMU, the cage's axle encoder, the
-# down-facing rangefinder and the flight controller's vertical speed. The
-# cameras' pictures travel as arrays.
-SENSOR_FIELDS = {"id", "stamp", "imu_yaw", "imu_pitch", "imu_roll", "odometer", "range_down", "climb_rate"}
+# down-facing rangefinder, the flight controller's vertical speed and gyro
+# heading, and the optical flow sensor. The cameras' pictures and the
+# lidar's ring travel as arrays.
+SENSOR_FIELDS = {"id", "stamp", "imu_yaw", "imu_pitch", "imu_roll", "odometer", "range_down", "climb_rate",
+                 "gyro_yaw", "flow"}
 
 
 def the_sim_sends_only_what_sensors_measure():

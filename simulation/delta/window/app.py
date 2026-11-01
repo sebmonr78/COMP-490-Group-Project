@@ -74,10 +74,11 @@ import numpy as np  # noqa: E402
 import pygame  # noqa: E402
 
 from delta import frames  # noqa: E402
+from delta import rig as rig_module  # noqa: E402
 from delta.brain import config as brain_config  # noqa: E402
 from delta.drone import FAST, TILT_SPEED, TURN_SPEED, WALK_SPEED  # noqa: E402
 from delta.rig_process import RigProcess  # noqa: E402
-from delta.sim import ClimbRate, Imu, Odometer, Rangefinder, World, first_hit  # noqa: E402
+from delta.sim import ClimbRate, Gyro, Imu, Lidar, Odometer, OpticalFlow, Rangefinder, World, first_hit  # noqa: E402
 from delta.window.background import Background  # noqa: E402
 from delta.window.colours import (  # noqa: E402
     DOOR_COLOUR, DRONE_BELIEVED, DRONE_TRUE, FREE_COLOUR, KIND_COLOURS, OCCUPIED_COLOUR,
@@ -184,10 +185,10 @@ REPLICA_CUT_TOP = 3.0
 
 def parse_arguments():
     parser = argparse.ArgumentParser(description="Drive the drone and watch it map.")
-    parser.add_argument("--pose", choices=["rtabmap", "oracle"], default="rtabmap",
-                        help="where the brain's pose comes from (oracle: Habitat's truth)")
-    parser.add_argument("--depth", choices=["da3", "oracle"], default="da3",
-                        help="where the brain's depth comes from (oracle: Habitat's truth)")
+    parser.add_argument("--pose", choices=["rtabmap", "lidar", "oracle"], default="rtabmap",
+                        help="where the brain's pose comes from (lidar: the 2D lidar's SLAM; oracle: Habitat's truth)")
+    parser.add_argument("--depth", choices=["da3", "sgbm", "oracle"], default="da3",
+                        help="where the brain's depth comes from (sgbm: classic stereo on the CPU; oracle: Habitat's truth)")
     parser.add_argument("--fresh", action="store_true", help="the brain forgets everything first")
     parser.add_argument("--no-odometer", action="store_true",
                         help="take the cage's axle encoder out, to measure what it adds")
@@ -205,6 +206,8 @@ def parse_arguments():
     parser.add_argument("--roam", action="store_true",
                         help="start roaming straight away, to build a map without a driver")
     parser.add_argument("--port", type=int, default=None)
+    parser.add_argument("--no-lidar", action="store_true",
+                        help="take the 2D lidar out (the brain then has no lidar scans)")
     parser.add_argument("--no-camera-process", action="store_true",
                         help="draw the cameras' pictures in the window instead of a process of their own")
     parser.add_argument("--replica", choices=["live", "later"], default=None,
@@ -308,7 +311,8 @@ class DroneApp(Examiner):
 
         if not args.no_camera_process:
             try:
-                self.cameras = RigProcess("process", true_depth=(args.depth == "oracle"))
+                lidar_spec = None if args.no_lidar else (rig_module.load().lidar or None)
+                self.cameras = RigProcess("process", true_depth=(args.depth == "oracle"), lidar=lidar_spec)
             except Exception as error:
                 print(f"Drawing the cameras in the window: the camera process did not start ({error!r})")
 
@@ -324,6 +328,14 @@ class DroneApp(Examiner):
         self._rolled_from = None
         self.rangefinder = Rangefinder(self.rig.rangefinder or {}, self.world.simulator, seed=10)
         self.climb_rate = ClimbRate(seed=11)
+        # The flight controller's gyro and the optical flow sensor; the 2D
+        # lidar on top of the gimbal, cast here only when the camera process
+        # is not doing it.
+        self.gyro = Gyro(seed=12)
+        self.flow = OpticalFlow(self.world.simulator, (self.rig.rangefinder or {}).get("below_lens", 0.10), seed=13)
+        self._flow_from = None
+        self.lidar = None if args.no_lidar or not self.rig.lidar else Lidar(self.rig.lidar, self.world.simulator, seed=14)
+        self._lidar_scan = None
         self.frame_rate = float(self.settings.cameras.frame_rate)
 
         self.floor_height = float(self.world.drone.floor_position.y)
@@ -956,7 +968,7 @@ class DroneApp(Examiner):
         if cameras is not None and cameras.ready:
             if due and cameras.busy is None:
                 self._send_frame(draw=False)
-                cameras.request(self.frame_id - 1, *self.world.rig_pose())
+                cameras.request(self.frame_id - 1, *self.world.rig_pose(), lidar=getattr(self, "_lidar_pose", None))
                 self.next_frame = self.clock + 1.0 / self.frame_rate
             return
 
@@ -985,7 +997,28 @@ class DroneApp(Examiner):
                 # The IMU rides the gimbal, so it turns with the sensor
                 # head -- which, for a sphere, is the only heading there is.
                 "imu_yaw": self.imu.read(self.world.heading, self.clock),
+                # The flight controller's gyro, summed into a heading: much
+                # steadier than the baseboard IMU's.
+                "gyro_yaw": self.gyro.read(self.world.heading, self.clock),
             }
+
+            # The optical flow sensor: the drone's speed over the ground,
+            # forward and left, from how far it moved since the last frame.
+            # Only flying; None when it has nothing to say.
+            here = self.world.drone.object.translation
+
+            if self._flow_from is not None and self.clock > self._flow_from[1]:
+                dt = self.clock - self._flow_from[1]
+                moved = (here - self._flow_from[0]) / dt
+                forward = self.world.forward
+                left = mn.math.cross(mn.Vector3(0.0, 1.0, 0.0), forward)
+                reading = self.flow.read(self.world.drone, float(mn.math.dot(moved, forward)),
+                                         float(mn.math.dot(moved, left)), self.world.flying)
+
+                if reading is not None:
+                    fields["flow"] = reading
+
+            self._flow_from = (mn.Vector3(here), self.clock)
 
             # The down-facing rangefinder: how far below it the nearest
             # surface is. The brain works out its own height from this
@@ -1038,6 +1071,15 @@ class DroneApp(Examiner):
             # The pictures to send, once drawn: name in the message -> picture.
             pictures = {"left": "left", "right": "right"}
 
+            # The lidar's ring, from the same moment: cast by the camera
+            # process with its pictures, or here when the window draws them.
+            self._lidar_pose = None if self.lidar is None else (
+                [float(v) for v in self.world.drone.object.translation], float(self.world.heading))
+            self._lidar_scan = None
+
+            if self._lidar_pose is not None and draw:
+                self._lidar_scan = self.lidar.scan(*self._lidar_pose, self.world.drone.object.object_id)
+
             # Oracle fields only when the experiment asked for them.
             if self.args.pose == "oracle":
                 fields["true_position"] = seen["true_position"]
@@ -1069,8 +1111,14 @@ class DroneApp(Examiner):
         if self._pending is not None and self.brain is not None and self.brain.connected:
             fields, pictures = self._pending
 
+            arrays = {name: seen[source] for name, source in pictures.items()}
+            ranges = seen.get("lidar", self._lidar_scan)
+
+            if ranges is not None:
+                arrays["lidar"] = np.asarray(ranges, np.float32)
+
             with self.watch.part("cameras: send"):
-                self.brain.send("frame", fields, {name: seen[source] for name, source in pictures.items()})
+                self.brain.send("frame", fields, arrays)
 
         self._pending = None
 

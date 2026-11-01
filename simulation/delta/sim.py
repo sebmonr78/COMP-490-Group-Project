@@ -443,6 +443,89 @@ class Imu:
         )
 
 
+class Gyro:
+    """The flight controller's gyro (Pixhawk 6C class), summed into a heading.
+
+    Calibrated while the drone sits still at power-on, so what is left is a
+    small bias -- 0.02 deg/s, of either sign, wandering by about 0.01 deg/s
+    over minutes -- and a little noise: about 10 degrees over a 15-minute
+    drive, where the baseboard IMU above (0.1 deg/s) makes 80. Like it, no
+    magnetometer: the zero is arbitrary.
+
+    A simulation of a real sensor, not an oracle -- it reports how far the
+    drone has turned, never which way it faces in the house.
+    """
+
+    def __init__(self, seed=0, bias=0.02, wander=0.01, settle=300.0, noise=0.05):
+        rng = np.random.default_rng(seed)
+
+        self.zero = float(rng.uniform(-math.pi, math.pi))
+        self.bias = math.radians(bias) * float(rng.choice([-1.0, 1.0]))
+        self.wander = math.radians(wander)
+        self.settle = settle
+        self.noise = math.radians(noise)
+        self.rng = rng
+        self.start = None
+        self.last = None
+        self.extra = 0.0
+        self.drift = 0.0
+
+    def read(self, heading, stamp):
+        """Heading reported at `stamp` seconds, drone truly at `heading`."""
+        if self.start is None:
+            self.start, self.last = heading, stamp
+
+        dt = stamp - self.last
+        self.last = stamp
+
+        if dt > 0:
+            self.extra += (-self.extra * dt / self.settle
+                           + self.wander * math.sqrt(2.0 * dt / self.settle) * self.rng.normal())
+            self.drift += (self.bias + self.extra) * dt
+
+        value = self.zero + (heading - self.start) + self.drift + self.rng.normal(0.0, self.noise)
+        return math.atan2(math.sin(value), math.cos(value))
+
+
+class OpticalFlow:
+    """The down-facing optical flow sensor (Matek 3901-L0X class): how fast
+    the ground slides by under it, as the drone's speed over it -- forward
+    and left, m/s.
+
+    It needs to see texture in focus: only flying, with 8 cm to 2 m to the
+    surface under it (its own ToF measures that), and not every frame --
+    poor texture or light loses about one in twenty. Its scale is a few
+    percent off, for good, and its noise grows with speed.
+
+    A simulation of a real sensor, not an oracle -- a speed, never a place.
+    """
+
+    def __init__(self, simulator, below_lens=0.10, seed=0, scale_error=0.03, noise=0.02,
+                 per_speed=0.03, lost=0.05, near=0.08, far=2.0):
+        self.simulator = simulator
+        self.below_lens = below_lens
+        self.rng = np.random.default_rng(seed)
+        self.scale = 1.0 + scale_error * float(self.rng.choice([-1.0, 1.0]))
+        self.noise, self.per_speed, self.lost = noise, per_speed, lost
+        self.near, self.far = near, far
+
+    def read(self, drone, forward, left, flying):
+        """[forward, left] m/s for the drone truly moving at `forward`,
+        `left` m/s, or None when the sensor has nothing to say."""
+        if not flying or self.rng.random() < self.lost:
+            return None
+
+        origin = drone.object.translation - mn.Vector3(0.0, self.below_lens, 0.0)
+        under = first_hit(self.simulator, origin, mn.Vector3(0.0, -1.0, 0.0), self.far, drone.object.object_id)
+
+        if under is None or under < self.near:
+            return None
+
+        speed = np.array([forward, left], float)
+        return [float(v) for v in speed * self.scale
+                + self.rng.normal(0.0, 1.0, 2) * (self.noise + self.per_speed * np.abs(speed))]
+
+
 class Odometer:
     """The cage's axle encoder: how far the drone has rolled, in metres.
 

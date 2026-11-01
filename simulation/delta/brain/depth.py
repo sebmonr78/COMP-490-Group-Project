@@ -5,6 +5,8 @@ one interface:
 
     DA3Depth      the real thing: both images of the pair, with the rig's
                   intrinsics and baseline, through DA3 (the #11 setup).
+    SGBMDepth     classic stereo, no neural network and no GPU: what the
+                  drone's own CPU can compute.
     OracleDepth   Habitat's own depth. For measuring the other boxes with
                   depth error taken out.
 
@@ -117,6 +119,60 @@ class DA3Depth:
             K=scaled_intrinsics(K, (width, height), (depth.shape[1], depth.shape[0])),
             source=self.name,
         )
+
+
+class SGBMDepth:
+    """Classic stereo: OpenCV's semi-global matching on the rectified pair,
+    depth = fx x baseline / disparity. No neural network, no GPU -- what a
+    Pi 5 can compute (4 ms a pair at half resolution on four desktop cores).
+
+    Measured offline on a 15-minute drive (~/delta-speedtest/depth_views.py),
+    against Habitat's answer keys: the 2D map 0.91 where Fast-FoundationStereo
+    made 0.92, but a rougher 3D map (67% of its surfaces in the right place,
+    against 82%). Holes are left as holes: filling them (a WLS filter)
+    invented surfaces, and the 2D map fell to 0.82.
+
+    Metric already, as the oracle is: the floor scale is not applied.
+    """
+
+    name = "sgbm"
+
+    def __init__(self, baseline, half=True, nearest=0.3, block=5):
+        self.baseline = float(baseline)
+        self.half = half
+        self.nearest = nearest              # metres: sets how far the disparity search goes
+        self.block = block
+        self._matchers = {}
+
+    def _matcher(self, fx):
+        disparities = int(16 * np.ceil(min(256.0, fx * self.baseline / self.nearest) / 16))
+
+        if disparities not in self._matchers:
+            b = self.block
+            self._matchers[disparities] = cv2.StereoSGBM_create(
+                minDisparity=0, numDisparities=disparities, blockSize=b, P1=8 * b * b, P2=32 * b * b,
+                disp12MaxDiff=1, uniquenessRatio=10, speckleWindowSize=100, speckleRange=2,
+                preFilterCap=63, mode=cv2.STEREO_SGBM_MODE_SGBM_3WAY)
+
+        return self._matchers[disparities]
+
+    def estimate(self, pair, frame=None):
+        height, width = pair.left.shape[:2]
+        left = cv2.cvtColor(pair.left, cv2.COLOR_RGB2GRAY)
+        right = cv2.cvtColor(pair.right, cv2.COLOR_RGB2GRAY)
+        size = (width, height)
+
+        if self.half:
+            size = (width // 2, height // 2)
+            left = cv2.resize(left, size, interpolation=cv2.INTER_AREA)
+            right = cv2.resize(right, size, interpolation=cv2.INTER_AREA)
+
+        K = scaled_intrinsics(pair.K, (width, height), size)
+        fx = float(K[0, 0])
+        disparity = self._matcher(fx).compute(left, right).astype(np.float32) / 16.0
+        depth = np.where(disparity > 0.5, fx * self.baseline / np.maximum(disparity, 1e-6), 0.0)
+
+        return DepthMap(depth=depth.astype(np.float32), K=K, source=self.name)
 
 
 class OracleDepth:

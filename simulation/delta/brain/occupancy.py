@@ -60,6 +60,11 @@ class Scan:
     solid: np.ndarray = None
     solid_free: np.ndarray = None
 
+    # How much one look of this scan's free floor counts against what is
+    # there: 1 for a camera's view; less for the lidar's ring, which proves
+    # only the one height it sweeps.
+    free_weight: float = 1.0
+
     def world_from_base(self, node_poses):
         """Where the view was taken from, as the map currently has it."""
         if self.anchor not in node_poses:
@@ -198,6 +203,60 @@ def make_scan(depth, K, lens_height, settings, footprint, anchor=0,
     )
 
 
+def lidar_scan(ranges, bearings, lidar_height, offset, settings, anchor=0,
+               anchor_from_base=None, rolling=True, free_weight=0.25):
+    """One ring of the 2D lidar as a Scan, in the left lens's base frame.
+
+    The ring is level, `lidar_height` above the floor, its centre `offset`
+    (x, y) from the lens. Its returns are hits where that height is in the
+    obstacle band (rolling, 19 cm; flying, 1.5 m), walls too where it is in
+    the wall band. Free space only while rolling: so low over the floor, a
+    beam that reaches a wall has passed over nothing the drone could roll
+    into -- at 1.5 m it may have passed over a sofa. Even rolling it proves
+    only its own 19 cm slice of the ball's 8-38 cm: under a bed with 25 cm
+    of clearance it sees floor the ball does not fit through. So its free
+    floor counts `free_weight` of a camera's, and fills in where the
+    cameras have not judged rather than overruling them.
+    """
+    ranges = np.asarray(ranges, dtype=np.float64)
+    bearings = np.asarray(bearings, dtype=np.float64)
+    ok = np.isfinite(ranges)
+    resolution = float(settings.resolution)
+    centre = np.asarray(offset, dtype=np.float64)
+
+    ends = np.stack([ranges[ok] * np.cos(bearings[ok]), ranges[ok] * np.sin(bearings[ok])], axis=1) + centre
+    cells = np.unique(np.round(ends / resolution).astype(np.int32), axis=0)
+    points = (cells * resolution).astype(np.float32)
+    empty = np.zeros((0, 2), np.float32)
+
+    def within(band):
+        return band[0] < lidar_height < band[1]
+
+    low, high = settings.obstacle_band
+    hits = points if within((low, high)) else empty
+    walls = points if within(_band(settings, "walls", (0.9, 1.8))) else empty
+    solid = points if within(_band(settings, "solid", (0.08, 1.8))) else empty
+
+    free = empty
+
+    if rolling:
+        # Free out to just short of each return; nothing where none came back.
+        reach = np.where(ok, np.maximum(ranges - resolution, 0.0), 0.0)
+        free = (np.stack([reach * np.cos(bearings), reach * np.sin(bearings)], axis=1) + centre).astype(np.float32)
+
+    return Scan(
+        anchor=anchor,
+        anchor_from_base=np.eye(4) if anchor_from_base is None else anchor_from_base,
+        free=free,
+        hits=hits,
+        footprint=np.array([centre[0], centre[1], 0.0], np.float32),
+        walls=walls,
+        solid=solid,
+        solid_free=free if rolling else None,
+        free_weight=free_weight,
+    )
+
+
 def _band(settings, name, default):
     """(low, high) metres above the floor, from settings.<name>.band."""
     section = settings.get(name, {}) if hasattr(settings, "get") else {}
@@ -260,9 +319,14 @@ class OccupancyGrid:
     # Adding evidence
     # -----------------------------------------------------------------
 
-    def add(self, scan, world_from_base):
-        """Add one scan's evidence at a pose, and keep it if it is a new view."""
+    def add(self, scan, world_from_base, *more):
+        """Add one scan's evidence at a pose, and keep it if it is a new view
+        -- with `more` scans from the same moment (the lidar's ring), kept
+        or not together with it."""
         self._integrate(scan, world_from_base)
+
+        for other in more:
+            self._integrate(other, world_from_base)
 
         x, y, yaw = frames.planar(world_from_base)
 
@@ -272,6 +336,7 @@ class OccupancyGrid:
             or abs(frames.wrap(yaw - self._last_kept[2])) >= self._spacing[1]
         ):
             self.scans.append(scan)
+            self.scans.extend(more)
             self._last_kept = (x, y, yaw)
 
         self.version += 1
@@ -328,17 +393,18 @@ class OccupancyGrid:
             seen = free.astype(bool)
 
             window = self.logodds[r0:r1, c0:c1]
-            window[seen] += self.miss
+            window[seen] += self.miss * scan.free_weight
             np.clip(window, *self.limits, out=window)
 
             # Floor seen here: no wall stands on it.
             walls = self.walls[r0:r1, c0:c1]
-            walls[seen] += self.wall_miss
+            walls[seen] += self.wall_miss * scan.free_weight
             np.clip(walls, *self.wall_limits, out=walls)
 
         # The solid layer's own free floor: nothing at any height on it.
         if scan.solid_free is not None and len(scan.solid_free) >= 3:
-            self._add_free(self.solid, np.round(self.to_cells(to_world(scan.solid_free))).astype(np.int32))
+            self._add_free(self.solid, np.round(self.to_cells(to_world(scan.solid_free))).astype(np.int32),
+                           scan.free_weight)
 
         # Hits after free, so a wall on the edge of the free area stays a wall.
         self._add_hits(self.logodds, scan.hits, to_world, self.hit, self.limits[1])
@@ -349,9 +415,9 @@ class OccupancyGrid:
         if scan.walls is not None:
             self._add_hits(self.walls, scan.walls, to_world, self.wall_hit, self.wall_limits[1])
 
-    def _add_free(self, layer, polygon):
-        """One miss for every cell inside a polygon of cells, drawn in a
-        window around it only."""
+    def _add_free(self, layer, polygon, weight=1.0):
+        """One miss (times `weight`) for every cell inside a polygon of
+        cells, drawn in a window around it only."""
         rows, cols = layer.shape
         c0, r0 = np.clip(polygon.min(axis=0) - 1, 0, [cols, rows])
         c1, r1 = np.clip(polygon.max(axis=0) + 2, 0, [cols, rows])
@@ -363,7 +429,7 @@ class OccupancyGrid:
         cv2.fillPoly(free, [polygon - np.array([c0, r0])], 1)
 
         window = layer[r0:r1, c0:c1]
-        window[free.astype(bool)] += self.miss
+        window[free.astype(bool)] += self.miss * weight
         np.clip(window, *self.limits, out=window)
 
     def _add_hits(self, layer, points, to_world, hit, ceiling):

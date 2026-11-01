@@ -9,6 +9,7 @@ it was there, unchanged:
 
     rectify.py      line the stereo pair up
     localize.py     RTAB-Map, through its C++ bridge, with loop closure
+    lidar_slam.py   or the 2D lidar's own SLAM, with loop closure (--pose lidar)
     depth.py        Depth Anything 3, scaled by the floor it can see
     occupancy.py    the map, as log-odds per cell per height band
     planner.py      A* across the map the drone built
@@ -46,6 +47,7 @@ from delta.brain import (
     config,
     depth as depth_module,
     height as height_module,
+    lidar_slam,
     localize,
     map_localize,
     navmap,
@@ -217,6 +219,9 @@ class Brain:
 
         if self.pose_source == "oracle":
             self.localizer = localize.OracleLocalizer()
+        elif self.pose_source == "lidar":
+            self.localizer = lidar_slam.LidarLocalizer(self.rig, self.lens_height, on_graph=self._on_graph,
+                                                       log=self.memory_dir / "lidar_slam.jsonl")
         else:
             self.localizer = localize.RtabmapLocalizer(
                 s.localization,
@@ -245,6 +250,8 @@ class Brain:
 
         if self.depth_source == "oracle":
             self.depth = depth_module.OracleDepth()
+        elif self.depth_source == "sgbm":
+            self.depth = depth_module.SGBMDepth(self.rectifier.baseline)
         else:
             self.depth = depth_module.DA3Depth(s.depth, self.rectifier.baseline)
 
@@ -253,10 +260,10 @@ class Brain:
         # once stretched every distance by 1.58.
         self.floor = depth_module.FloorScale(
             self.lens_height,
-            enabled=s.depth.scale_from_floor and self.depth_source != "oracle",
+            enabled=s.depth.scale_from_floor and self.depth_source == "da3",
         )
 
-        if self.depth_source != "oracle":
+        if self.depth_source == "da3":
             self.status("Warming up Depth Anything...")
 
             blank = np.zeros((self.size[1], self.size[0], 3), np.uint8)
@@ -523,6 +530,25 @@ class Brain:
     def _on_graph(self, poses):
         self.graph_dirty = True
 
+    def _lidar_scans(self, frame, fix, lens_height, altitude):
+        """The frame's lidar ring as a grid Scan, in a list (empty without one).
+        The ring sits over the sphere's centre, half a baseline to the
+        lens's right, above_lens over it."""
+        spec = self.rig.lidar or {}
+
+        if frame.lidar is None or not spec:
+            return []
+
+        beams = len(frame.lidar)
+        bearings = np.radians(np.arange(beams) * 360.0 / beams)
+
+        return [occupancy.lidar_scan(
+            frame.lidar, bearings, lens_height + float(spec.get("above_lens", 0.04)),
+            (0.0, -self.rectifier.baseline / 2.0), self.settings.occupancy,
+            fix.anchor, fix.anchor_from_base, rolling=altitude < 0.05,
+            free_weight=float(self.settings.occupancy.get("lidar", {}).get("free_weight", 0.25)),
+        )]
+
     def _apply_graph(self):
         """Redraw the map after a loop closure.
 
@@ -698,7 +724,7 @@ class Brain:
                     )
 
                 kept = len(self.grid.scans)
-                self.grid.add(scan, pose)
+                self.grid.add(scan, pose, *self._lidar_scans(frame, fix, lens_height, altitude))
 
                 self.view = View(frame.id, depth_map, pose, frame.size)
 

@@ -44,6 +44,20 @@ class StereoFrame:
     # and barometer). None if it was not sent.
     climb_rate: Optional[float] = None
 
+    # The flight controller's gyro summed into a heading, radians, from an
+    # arbitrary zero: much steadier than imu_yaw (about 0.02 deg/s of drift
+    # against 0.1). None if it was not sent.
+    gyro_yaw: Optional[float] = None
+
+    # The optical flow sensor: the drone's speed over the ground, [forward,
+    # left] m/s. Only flying, and not every frame: None when it saw nothing.
+    flow: Optional[tuple] = None
+
+    # The 2D lidar's ring: metres, beam i at bearing i x 360 / beams degrees
+    # from straight ahead, left positive (config/rig.json); NaN for no
+    # return. None if the drone has no lidar.
+    lidar: Optional[np.ndarray] = None
+
     # The brain's own estimate of how high the drone's underside is above
     # the floor at this frame, filled in by the brain (height.py), so the map
     # uses the height of the moment the picture was taken.
@@ -83,6 +97,9 @@ def from_message(message):
         odometer=fields.get("odometer"),
         range_down=fields.get("range_down"),
         climb_rate=fields.get("climb_rate"),
+        gyro_yaw=fields.get("gyro_yaw"),
+        flow=fields.get("flow"),
+        lidar=arrays.get("lidar"),
         true_pose=true_pose,
         true_depth=arrays.get("true_depth"),
         true_altitude=fields.get("true_altitude"),

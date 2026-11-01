@@ -132,6 +132,18 @@
    "phantom obstacles in walkable space and 8 of 21 test routes",
    "impossible; these settings, 2.0% and 21 of 21."
   ],
+  "lidar": {
+   "_comment": [
+    "The 2D lidar's ring in the map (occupancy.lidar_scan). Rolling, it is",
+    "19 cm up: its returns are obstacles, and the floor it sweeps is free at",
+    "that height -- but the ball is 8 to 38 cm, and under a bed with 25 cm",
+    "of clearance the ring sees floor the ball does not fit through. So one",
+    "look of its free floor counts free_weight of a camera's: it fills in",
+    "where the cameras have not judged, rather than overruling them. 0: hits",
+    "only."
+   ],
+   "free_weight": 0.25
+  },
   "keyframe_spacing": [
    0.2,
    10.0
