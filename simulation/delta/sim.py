@@ -527,6 +527,66 @@ class Rangefinder:
         return nearest + float(self.rng.normal(0.0, self.noise))
 
 
+class Lidar:
+    """The spinning 2D lidar on top of the gimbal (config/rig.json).
+
+    One flat, level ring of distances all the way round, beam i at bearing
+    i x 360 / beams degrees from straight ahead, left positive -- turning
+    with the sensor head, as the gimbal does. A distance in metres, or NaN
+    where nothing came back: beyond max_range, inside min_range, a beam the
+    cage's bars block, or a dropout.
+
+    A simulation of a real sensor, not an oracle: it knows distances, not
+    where the drone is or what it is looking at. One ray a beam; 360 take
+    about 10 ms, which is why the camera process casts them when it runs.
+    """
+
+    def __init__(self, spec, simulator, seed=0):
+        self.above_lens = float(spec.get("above_lens", 0.04))
+        self.min_range = float(spec.get("min_range", 0.05))
+        self.max_range = float(spec.get("max_range", 12.0))
+        self.noise = float(spec.get("noise", 0.01))
+        self.noise_per_metre = float(spec.get("noise_per_metre", 0.005))
+        self.dropout = float(spec.get("dropout", 0.0))
+        self.simulator = simulator
+        self.rng = np.random.default_rng(seed)
+
+        beams = int(spec.get("beams", 360))
+        self.bearings = np.radians(np.arange(beams) * 360.0 / beams)
+
+        # Beams the cage's bars block, for good: bearing within half a bar's
+        # width of a shadow, the wrap at +-180 degrees included.
+        half = math.radians(float(spec.get("shadow_width_degrees", 0.0))) / 2.0
+        self.blocked = np.zeros(beams, bool)
+
+        for shadow in spec.get("shadows_degrees", []):
+            off = np.angle(np.exp(1j * (self.bearings - math.radians(float(shadow)))))
+            self.blocked |= np.abs(off) <= half
+
+    def scan(self, centre, heading, ignore_object=None):
+        """Distances round the ring, from the sphere's centre `centre`
+        (Habitat x, y, z) with the sensor head at `heading` (radians, as
+        World.heading). float32, NaN for no return."""
+        origin = mn.Vector3(*[float(v) for v in centre]) + mn.Vector3(0.0, self.above_lens, 0.0)
+        ranges = np.full(len(self.bearings), np.nan, np.float32)
+
+        for i, bearing in enumerate(self.bearings):
+            if self.blocked[i]:
+                continue
+
+            angle = heading + bearing
+            direction = mn.Vector3(-math.sin(angle), 0.0, -math.cos(angle))
+            distance = first_hit(self.simulator, origin, direction, self.max_range, ignore_object)
+
+            if distance is not None and distance >= self.min_range:
+                ranges[i] = distance
+
+        hit = ~np.isnan(ranges)
+        ranges[hit] += self.rng.normal(0.0, 1.0, hit.sum()) * (self.noise + self.noise_per_metre * ranges[hit])
+        ranges[self.rng.random(len(ranges)) < self.dropout] = np.nan
+        return ranges
+
+
 class ClimbRate:
     """The flight controller's vertical speed, m/s, up positive.
 

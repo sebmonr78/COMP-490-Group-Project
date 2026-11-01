@@ -111,6 +111,42 @@
     "noise": 0.005
   },
 
+  "lidar": {
+    "_comment": [
+      "A spinning 2D lidar on top of the gimbal: one flat ring of distances",
+      "all the way round, level, turning with the sensor head. True metres",
+      "in every direction, behind the drone too -- for the scale Depth",
+      "Anything lacks, the 2D walls, and localization (delta/sim.py Lidar).",
+      "",
+      "Modelled on the light LDROBOT LD19 / LD06 class: about 12 m, ten",
+      "scans a second, one beam a degree here (the real one takes ~450 a",
+      "turn). Noise: noise + noise_per_metre x range, one sigma. dropout:",
+      "the share of beams that bring nothing back -- dark or shiny surfaces.",
+      "",
+      "above_lens: on top of the gimbal, over the axle, so the axle does",
+      "not cut the ring. On the ground the ring is then 19 cm up.",
+      "",
+      "shadows_degrees: where the cage's bars cross the ring, bearings from",
+      "straight ahead, left positive; each blocks shadow_width_degrees. For",
+      "an axle cage the hoops round the axle are wheel rims: rolling turns",
+      "them in their own plane, so their shadows stay put. These are rims",
+      "6 and 12 cm either side of centre on a 15 cm sphere, the ring 4 cm",
+      "above centre: a rim s off centre crosses it at atan2(s, sqrt(R^2 -",
+      "s^2 - h^2)) and 180 minus that; a 3 mm bar at 14.5 cm is 1.2 degrees.",
+      "PENDING: from the real cage once it is designed."
+    ],
+    "type": "2D 360-degree lidar, LD19 / LD06 class",
+    "above_lens": 0.04,
+    "beams": 360,
+    "min_range": 0.05,
+    "max_range": 12.0,
+    "noise": 0.01,
+    "noise_per_metre": 0.005,
+    "dropout": 0.02,
+    "shadows_degrees": [24.5, 155.5, -24.5, -155.5, 56.1, 123.9, -56.1, -123.9],
+    "shadow_width_degrees": 1.2
+  },
+
   "distortion": {
     "_comment": [
       "OpenCV plumb-bob, [k1 k2 p1 p2 k3]. All zero == a perfect pinhole,",
