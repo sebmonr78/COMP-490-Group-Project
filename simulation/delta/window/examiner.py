@@ -163,6 +163,12 @@ class Examiner:
             # made of its rangefinder.
             "surface_true": height_then[1],
             "surface_brain": stats.get("surface_below"),
+            # How high the ceiling over the drone is, above the floor: the
+            # brain's (from its replica) and the true one straight overhead.
+            "ceiling_true": self._true_ceiling(),
+            "ceiling_brain": stats.get("ceiling"),
+            # The rangefinder reading the brain last used, metres down.
+            "range_down": stats.get("range_down"),
             "flying": bool(self.world.flying),
             # The script's current {"label": ...}: which motion this is.
             "label": self.script.label if self.script is not None else None,

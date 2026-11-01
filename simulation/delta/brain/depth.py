@@ -124,7 +124,9 @@ class DA3Depth:
 class SGBMDepth:
     """Classic stereo: OpenCV's semi-global matching on the rectified pair,
     depth = fx x baseline / disparity. No neural network, no GPU -- what a
-    Pi 5 can compute (4 ms a pair at half resolution on four desktop cores).
+    Pi 5 can compute: 18 ms a pair at full resolution on four desktop cores,
+    4 ms at half. Full by default: at half, a ceiling 3-5 m away came out
+    15 cm off; at full, 5 cm (~/delta-speedtest/ceiling_lab.py).
 
     Measured offline on a 15-minute drive (~/delta-speedtest/depth_views.py),
     against Habitat's answer keys: the 2D map 0.91 where Fast-FoundationStereo
@@ -137,7 +139,7 @@ class SGBMDepth:
 
     name = "sgbm"
 
-    def __init__(self, baseline, half=True, nearest=0.3, block=5):
+    def __init__(self, baseline, half=False, nearest=0.3, block=5):
         self.baseline = float(baseline)
         self.half = half
         self.nearest = nearest              # metres: sets how far the disparity search goes
@@ -170,9 +172,17 @@ class SGBMDepth:
         K = scaled_intrinsics(pair.K, (width, height), size)
         fx = float(K[0, 0])
         disparity = self._matcher(fx).compute(left, right).astype(np.float32) / 16.0
-        depth = np.where(disparity > 0.5, fx * self.baseline / np.maximum(disparity, 1e-6), 0.0)
+        depth = np.where(disparity > 0.5, fx * self.baseline / np.maximum(disparity, 1e-6), 0.0).astype(np.float32)
 
-        return DepthMap(depth=depth.astype(np.float32), K=K, source=self.name)
+        # Matched at full resolution for the accuracy, handed on at half:
+        # every other pixel, as matched -- the map and the replica got four
+        # times the points for nothing (181 ms a view for the replica).
+        if not self.half:
+            thin = (size[0] // 2, size[1] // 2)
+            depth = cv2.resize(depth, thin, interpolation=cv2.INTER_NEAREST)
+            K = scaled_intrinsics(K, size, thin)
+
+        return DepthMap(depth=depth, K=K, source=self.name)
 
 
 class OracleDepth:

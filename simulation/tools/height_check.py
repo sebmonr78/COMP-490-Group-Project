@@ -48,17 +48,23 @@ def main(paths):
 
     print(f"{len(paths)} run(s).\n")
     print(f"  {'motion':22} {'frames':>6} {'altitude err med':>16} {'worst':>7}"
-          f"   {'over things':>11} {'their height err':>16}")
+          f"   {'over things':>11} {'their height err':>16}   {'ceiling err med':>15} {'worst':>7}")
 
     for label in order:
         part = by_label[label]
         errors = [r["altitude_brain"] - r["altitude_true"] for r in part]
         over = [r for r in part if (r.get("surface_true") or 0.0) > 0.10]
         surface = [abs((r.get("surface_brain") or 0.0) - r["surface_true"]) for r in over]
+        # The brain's ceiling over the drone minus the true one: + is the
+        # dangerous side, a ceiling higher than it is.
+        ceiling = [r["ceiling_brain"] - r["ceiling_true"] for r in part
+                   if r.get("ceiling_brain") is not None and r.get("ceiling_true") is not None]
 
         print(f"  {label:22} {len(part):6} {statistics.median(errors):+15.3f}m {max(errors, key=abs):+6.3f}m"
               f"   {len(over):11} "
-              + (f"{statistics.median(surface):15.3f}m" if surface else f"{'-':>16}"))
+              + (f"{statistics.median(surface):15.3f}m" if surface else f"{'-':>16}")
+              + (f"   {statistics.median(ceiling):+14.3f}m {max(ceiling, key=abs):+6.3f}m" if ceiling else
+                 f"   {'-':>15}"))
 
 
 if __name__ == "__main__":

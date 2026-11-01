@@ -40,6 +40,11 @@ class StereoFrame:
     # below -- floor or furniture, it cannot tell which. None: no echo.
     range_down: Optional[float] = None
 
+    # The narrow laser rangefinder beside it (about 2 degrees, where the
+    # ultrasonic cone is 15, and so blind to walls beside the drone): metres
+    # down, None under its 20 cm minimum or with no return.
+    range_laser: Optional[float] = None
+
     # The flight controller's vertical speed, m/s, up positive (accelerometer
     # and barometer). None if it was not sent.
     climb_rate: Optional[float] = None
@@ -96,6 +101,7 @@ def from_message(message):
         imu_roll=fields.get("imu_roll"),
         odometer=fields.get("odometer"),
         range_down=fields.get("range_down"),
+        range_laser=fields.get("range_laser"),
         climb_rate=fields.get("climb_rate"),
         gyro_yaw=fields.get("gyro_yaw"),
         flow=fields.get("flow"),

@@ -235,11 +235,11 @@ def every_setting_the_code_reads_exists():
 
 # What the drone's own hardware measures, and so all a frame may carry
 # besides oracle fields: the clock, the IMU, the cage's axle encoder, the
-# down-facing rangefinder, the flight controller's vertical speed and gyro
+# down-facing rangefinders, the flight controller's vertical speed and gyro
 # heading, and the optical flow sensor. The cameras' pictures and the
 # lidar's ring travel as arrays.
 SENSOR_FIELDS = {"id", "stamp", "imu_yaw", "imu_pitch", "imu_roll", "odometer", "range_down", "climb_rate",
-                 "gyro_yaw", "flow"}
+                 "gyro_yaw", "flow", "range_laser"}
 
 
 def the_sim_sends_only_what_sensors_measure():
@@ -583,6 +583,28 @@ def the_brain_knows_how_high_the_ceiling_is():
     return f"ceiling over the drone {here:.2f} m (true 2.40); wall alone: none; wardrobe under it: 2.40"
 
 
+def noise_above_the_ceiling_does_not_raise_it():
+    """Rough depth scatters a 2.4 m ceiling 20 cm up and down. The highest
+    full layer is then noise above it; the median of the cubes that face
+    down is the ceiling."""
+    from delta.brain import replica as replica_module
+
+    settings = brain_config.load().replica.ceiling
+    v = 0.05
+    rng = np.random.default_rng(3)
+    grid = np.arange(0.0, 0.5, v) + v / 2
+    layers = np.round(rng.normal(2.4, 0.08, (len(grid), len(grid), 8)) / v) * v + v / 2
+    centres = np.array([(x, y, z) for i, x in enumerate(grid) for j, y in enumerate(grid) for z in layers[i, j]],
+                       np.float32)
+    highest = replica_module.find_ceiling(centres, v, settings).at((0.25, 0.25))
+    median = replica_module.find_ceiling(centres, v, settings, np.ones(len(centres), bool)).at((0.25, 0.25))
+
+    assert abs(median - 2.4) <= 0.05, f"the median ceiling: {median:.2f} m (true 2.40)"
+    assert highest > median, f"the highest layer ({highest:.2f}) should be the one fooled, not the median"
+
+    return f"scattered 8 cm: highest full layer {highest:.2f} m, median of facing-down cubes {median:.2f} m (true 2.40)"
+
+
 def the_ceiling_is_told_from_the_walls():
     """A camera 15 cm up, a 2.4 m ceiling, a wall 3 m ahead: the ceiling's
     cubes say they are ceiling, the wall's and the floor's do not -- also
@@ -876,6 +898,7 @@ TESTS = [
     a_loop_closure_redraws_the_map,
     the_replica_puts_a_red_wall_where_it_is,
     the_brain_knows_how_high_the_ceiling_is,
+    noise_above_the_ceiling_does_not_raise_it,
     the_ceiling_is_told_from_the_walls,
     the_height_survives_flying_over_a_table,
     something_low_at_the_edge_of_the_cone_leaves_no_trace,

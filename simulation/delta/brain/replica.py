@@ -411,7 +411,7 @@ class Ceiling:
         return float(np.median(known)) if len(known) else None
 
 
-def find_ceiling(centres, voxel, settings):
+def find_ceiling(centres, voxel, settings, is_ceiling=None):
     """The ceiling, from the cubes alone.
 
     A ceiling is a big flat layer of cubes high up. In a 0.5 m patch a whole
@@ -423,11 +423,19 @@ def find_ceiling(centres, voxel, settings):
     shelf or wardrobe top under it is a lower full layer. Its height is the
     bottom face of that layer: where the drone would touch it.
 
+    With `is_ceiling` (which cubes the views saw as a surface facing down),
+    a patch with at least settings.median_cubes of them takes their MEDIAN
+    height instead. Rough depth -- classic stereo, 3 to 5 m from a ceiling
+    -- scatters it over 20 cm and more, and the highest full layer was then
+    noise ABOVE the ceiling: 63% of patches read over 10 cm too high, a
+    ceiling the drone would fly into. The median: 1% (ceiling_lab.py).
+
     What flying needs (how high it can go here), and what the window takes
     off to look into the rooms.
     """
     cell = float(settings.cell)
-    high = centres[centres[:, 2] > float(settings.lowest)]
+    keep = centres[:, 2] > float(settings.lowest)
+    high = centres[keep]
 
     if not len(high):
         return Ceiling(np.zeros(2), cell, np.full((1, 1), np.nan, np.float32))
@@ -447,8 +455,21 @@ def find_ceiling(centres, voxel, settings):
     top = np.full(rows * cols, -1, np.int64)
     np.maximum.at(top, full // 10_000, full % 10_000)
 
-    heights = np.where(top >= 0, top * voxel, np.nan).astype(np.float32).reshape(rows, cols)
-    return Ceiling(corner.astype(np.float64) * cell, cell, heights)
+    heights = np.where(top >= 0, top * voxel, np.nan).astype(np.float32)
+
+    if is_ceiling is not None:
+        facing_down = np.asarray(is_ceiling, bool)[keep]
+        which, bottoms = patch[facing_down], layers[facing_down] * voxel
+        order = np.argsort(which, kind="stable")
+        which, bottoms = which[order], bottoms[order]
+        starts = np.flatnonzero(np.r_[True, np.diff(which) > 0])
+        ends = np.r_[starts[1:], len(which)]
+        enough = (ends - starts) >= int(settings.get("median_cubes", 10))
+
+        for a, b in zip(starts[enough], ends[enough]):
+            heights[which[a]] = np.median(bottoms[a:b])
+
+    return Ceiling(corner.astype(np.float64) * cell, cell, heights.reshape(rows, cols))
 
 
 def _pack(index):

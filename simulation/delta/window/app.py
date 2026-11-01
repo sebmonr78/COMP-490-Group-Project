@@ -328,6 +328,9 @@ class DroneApp(Examiner):
         self._rolled_from = None
         self.rangefinder = Rangefinder(self.rig.rangefinder or {}, self.world.simulator, seed=10)
         self.climb_rate = ClimbRate(seed=11)
+        # The narrow laser rangefinder beside the ultrasonic one.
+        self.laser = Rangefinder(self.rig.laser_rangefinder, self.world.simulator, seed=15) \
+            if self.rig.laser_rangefinder else None
         # The flight controller's gyro and the optical flow sensor; the 2D
         # lidar on top of the gimbal, cast here only when the camera process
         # is not doing it.
@@ -1027,6 +1030,12 @@ class DroneApp(Examiner):
 
             if reading is not None:
                 fields["range_down"] = reading
+
+            # The narrow laser one: nothing under 20 cm, so nothing rolling.
+            reading = self.laser.read(self.world.drone) if self.laser is not None else None
+
+            if reading is not None:
+                fields["range_laser"] = reading
 
             # The flight controller's vertical speed (accelerometer and
             # barometer): what lets the brain tell its own climbing from the

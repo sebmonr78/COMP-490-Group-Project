@@ -111,6 +111,27 @@
     "noise": 0.005
   },
 
+  "laser_rangefinder": {
+   "_comment": [
+    "A second down-facing distance sensor beside the first: a laser",
+    "time-of-flight one (TF-Luna class, in the parts list). Its beam is about",
+    "2 degrees wide where the ultrasonic one's is 15: hovering 17 cm from a",
+    "wall, the ultrasonic cone reached the wall 1.28 m down and, from 1.2 m",
+    "up, that was its nearest echo -- the brain took the wall for a 1 m tall",
+    "something under it and read its height 16 cm low. The laser does not",
+    "see the wall. It cannot measure under 20 cm, so on the ground it says",
+    "nothing and the brain uses the ultrasonic one.",
+    "",
+    "below_lens as the ultrasonic one: PENDING the printed inner frame."
+   ],
+   "type": "laser ToF, TF-Luna class",
+   "below_lens": 0.1,
+   "cone_degrees": 2.0,
+   "min_range": 0.2,
+   "max_range": 8.0,
+   "noise": 0.02
+  },
+
   "lidar": {
     "_comment": [
       "A spinning 2D lidar on top of the gimbal: one flat ring of distances",

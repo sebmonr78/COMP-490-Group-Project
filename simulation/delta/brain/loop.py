@@ -438,7 +438,11 @@ class Brain:
         if self.altitude_source == "oracle" and frame.true_altitude is not None:
             self.altitude = float(frame.true_altitude)
         else:
-            self.altitude = self.height.update(frame.range_down, frame.stamp, frame.climb_rate)
+            # The narrow laser when it answers (flying): the ultrasonic cone
+            # also hears walls beside the drone. The ultrasonic one on the
+            # ground, under the laser's 20 cm minimum.
+            reading = frame.range_laser if frame.range_laser is not None else frame.range_down
+            self.altitude = self.height.update(reading, frame.stamp, frame.climb_rate)
 
         frame.altitude = self.altitude
         self.altitude_frame = frame.id
@@ -890,7 +894,7 @@ class Brain:
 
         # Where the ceiling is, patch by patch, from the same cubes: how high
         # the drone can fly anywhere, and what the window takes off.
-        self.ceiling = replica_module.find_ceiling(centres, voxel, self.settings.replica.ceiling)
+        self.ceiling = replica_module.find_ceiling(centres, voxel, self.settings.replica.ceiling, is_ceiling)
 
         self.outbox.send(
             "replica",

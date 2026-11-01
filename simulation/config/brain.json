@@ -215,7 +215,10 @@
    "_comment": [
     "The ceiling, from the cubes (replica.find_ceiling): in each cell x cell",
     "patch, the highest 5 cm layer above `lowest` metres holding at least",
-    "min_cubes cubes (a whole layer of a 0.5 m patch is 100).",
+    "min_cubes cubes (a whole layer of a 0.5 m patch is 100) -- or, where",
+    "at least median_cubes of its cubes face down, their median height:",
+    "rough depth scatters a ceiling, and the highest layer is then noise",
+    "above it, a ceiling the drone would fly into.",
     "",
     "Which points ARE ceiling, view by view (replica.make_view): above",
     "`lowest`, on a surface facing down -- its normal's up part below",
@@ -226,6 +229,7 @@
    "cell": 0.5,
    "lowest": 1.4,
    "min_cubes": 30,
+   "median_cubes": 10,
    "facing_down": 0.7,
    "edge": 0.15
   }
