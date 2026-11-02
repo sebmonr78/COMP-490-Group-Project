@@ -39,6 +39,8 @@ Keys:
     I / K / O        tilt the cameras up / down / level
     R                roam: drive to a random spot (to build the map quickly)
     G                autopilot: follow the brain's own route
+    E                explore: the brain goes to look where its map is not
+                     sure, until nothing reachable is left, then home
     click the map    plan a route there, on the drone's own map
     C                clear the route
     V                camera: behind the drone / free flight (WASD, IJKL, Z/X)
@@ -414,6 +416,9 @@ class DroneApp(Examiner):
         self._dragging = None
         self.free_camera = False
         self.autopilot = False
+        self.exploring = False
+        self._turning = 0.0             # which way the autopilot is turning (_one_way)
+        self._route_key, self._route_next = None, 1   # the route followed, and its next corner
         self.roam = None
         self.camera_yaw = 0.0
         self.camera_pitch = CHASE_PITCH
@@ -659,6 +664,11 @@ class DroneApp(Examiner):
         elif key == pygame.K_g:
             self.autopilot = not self.autopilot
             self.note(f"Autopilot {'on' if self.autopilot else 'off'}.")
+        elif key == pygame.K_e:
+            self.exploring = not self.exploring
+            self.autopilot = self.exploring
+            self.command("explore" if self.exploring else "stop",
+                         "Explore: go and look where the map is not sure." if self.exploring else "Stop exploring.")
         elif key == pygame.K_r:
             self.start_roam()
         elif key == pygame.K_v:
@@ -830,22 +840,47 @@ class DroneApp(Examiner):
         if not state or "route" not in state or "pose" not in state:
             return
 
+        # The route says look (exploring): turn on the spot -- to face what it
+        # names, by where the brain thinks the drone faces, or round -- until
+        # the brain sends the next one.
+        if state["route"].get("look"):
+            face = state["route"].get("face")
+            believed = self._believed_now(state["pose"]) if face is not None else None
+
+            if believed is None:
+                self.world.turn(TURN_SPEED * dt)
+            else:
+                (x, y), yaw = believed
+                off = self._one_way(frames.wrap(math.atan2(face[1] - y, face[0] - x) - yaw))
+                self.world.turn(max(-TURN_SPEED * dt, min(TURN_SPEED * dt, off)))
+            return
+
         believed = self._believed_now(state["pose"])
 
         if believed is None:
             return
 
         body, yaw = believed
-        target = next(
-            (np.array(p) for p in state["route"]["points"][1:]
-             if math.dist(p, body) > 0.3),
-            None,
-        )
 
-        if target is None:
+        # The next corner, never one already reached. It used to be "the
+        # first corner over 0.3 m away": past a corner and turned for the
+        # next, a few cm of drift put the one behind back over 0.3 m, and the
+        # drone turned back to it -- to and fro between two corners.
+        points = state["route"]["points"]
+        key = tuple(tuple(p) for p in points)
+
+        if key != self._route_key:
+            self._route_key, self._route_next = key, 1
+
+        while self._route_next < len(points) and math.dist(points[self._route_next], body) <= 0.3:
+            self._route_next += 1
+
+        if self._route_next >= len(points):
             return
 
-        relative = frames.wrap(math.atan2(target[1] - body[1], target[0] - body[0]) - yaw)
+        target = np.array(points[self._route_next])
+
+        relative = self._one_way(frames.wrap(math.atan2(target[1] - body[1], target[0] - body[0]) - yaw))
         step = TURN_SPEED * dt
 
         if abs(relative) > math.radians(10.0):
@@ -853,6 +888,17 @@ class DroneApp(Examiner):
         else:
             self.world.turn(0.3 * relative)
             self.world.walk(WALK_SPEED * dt)
+
+    def _one_way(self, relative):
+        """A turn to something nearly behind keeps the way it started. The
+        angle to it flips between +179 and -179 degrees as each new pose from
+        the brain comes in; turning by it, the drone went left one frame and
+        right the next, and stood there exploring nothing for 45 s."""
+        if abs(relative) > math.radians(150.0) and self._turning:
+            relative = math.copysign(abs(relative), self._turning)
+
+        self._turning = math.copysign(1.0, relative) if abs(relative) > math.radians(10.0) else 0.0
+        return relative
 
     def _believed_now(self, pose):
         """The brain's belief about the wearer, carried forward to now.
@@ -929,6 +975,27 @@ class DroneApp(Examiner):
             return
 
         self.note("Could not find somewhere to roam to.")
+
+    def drive_to(self, x, z):
+        """Drive along Habitat's navmesh to (x, z) -- a planned route's next
+        stop, for scripts that give the route (as roaming does, a stand-in
+        for the pilot; the brain never sees it). False if there is no path."""
+        pathfinder = self.world.pathfinder
+        here = self.world.drone.floor_position
+        request = habitat_sim.ShortestPath()
+        request.requested_start = here
+        request.requested_end = pathfinder.snap_point(mn.Vector3(x, here.y, z))
+
+        if not pathfinder.find_path(request):
+            return False
+
+        points = [mn.Vector3(point) for point in request.points]
+
+        if points and (points[0] - here).length() < 0.2:
+            points = points[1:]
+
+        self.roam = points or None
+        return True
 
     def _fly(self, keys, dt, fast):
         speed = 2.0 * fast * dt
@@ -1192,6 +1259,10 @@ class DroneApp(Examiner):
         while not self.brain.said.empty():
             kind, text = self.brain.said.get()
             self.transcript.append((kind, text))
+
+            # Exploring ends at home (or stuck on the way there).
+            if self.exploring and ("Back home." in text or "from home." in text):
+                self.exploring = self.autopilot = False
 
             if self.script is not None:
                 self.script.heard(kind, text)
@@ -1862,7 +1933,7 @@ class DroneApp(Examiner):
         pygame.draw.rect(self.screen, (26, 28, 34), box)
         self._text(
             "arrows drive   1/0 fly, land   I/K tilt   click map: plan   C: clear   "
-            "G: autopilot   R: roam   B: build 3D   Tab: save",
+            "G: autopilot   E: explore   R: roam   B: build 3D   Tab: save",
             (x + px(4), box.y + px(4)), self.small, (130, 135, 145),
         )
 

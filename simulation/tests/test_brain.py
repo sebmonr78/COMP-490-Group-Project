@@ -520,6 +520,59 @@ def a_box_taken_away_during_a_map_correction_is_still_marked_gone():
     return f"{(box == occupancy.GONE).mean():.0%} of the box marked gone; the shifted wall unmarked"
 
 
+def exploring_goes_to_look_where_the_map_is_not_sure():
+    """Room A (4 x 4 m) seen and walled, its 1 m door open onto room B, which
+    the map knows nothing of. Having looked round, the explorer's route leads
+    to the door. Once B is seen too, nothing reachable is unsure: home."""
+    from delta.brain import explore, navmap
+
+    settings = brain_config.load()
+    grid = occupancy.OccupancyGrid(settings.occupancy, (0.0, 0.0))
+
+    def area(x0, y0, x1, y1, value):
+        (c0, r0), (c1, r1) = np.round(grid.to_cells([[x0, y0], [x1, y1]])).astype(int)
+        grid.logodds[r0:r1, c0:c1] = value
+
+    area(-2.0, -2.0, 2.0, 2.0, -2.0)                     # room A, free
+    for wall in ((-2.1, 2.0, 2.1, 2.1), (-2.1, -2.1, 2.1, -2.0), (-2.1, -2.1, -2.0, 2.1),
+                 (2.0, -2.1, 2.1, -0.5), (2.0, 0.5, 2.1, 2.1)):
+        area(*wall, 3.0)
+    area(2.0, -0.5, 2.1, 0.5, -2.0)                      # the door, seen through
+
+    explorer = explore.Explorer(settings.explore, (0.0, 0.0))
+
+    def step(here, yaw):
+        def nav(strict=True):
+            return navmap.build(grid, settings.navigation, wearer_xy=here, wearer_radius=float(settings.drone.radius),
+                                allow_unknown=not strict)
+        return explorer.step(grid.classes(), grid.origin, grid.resolution, nav, here, yaw, 0.0)
+
+    route = None
+    for k in range(40):                                  # looking round where it starts
+        said, route = step((0.0, 0.0), 0.2 * k)
+        if route is not None:
+            break
+
+    assert route is not None and not route["look"], f"no route after looking round: {said}"
+    end = route["points"][-1]
+    assert math.dist(end, (2.05, 0.0)) < 1.0, f"the route ends at {end}, not at the door"
+
+    area(2.1, -2.1, 6.0, 2.1, -2.0)                      # room B, now seen...
+    for wall in ((2.1, 2.0, 6.1, 2.1), (2.1, -2.1, 6.1, -2.0), (6.0, -2.1, 6.1, 2.1)):
+        area(*wall, 3.0)                                 # ...and walled
+    said, route = step(end, 0.0)                         # there: look round
+    assert route is not None and route["look"], "did not stop to look at the door"
+    for k in range(40):
+        said, route = step(end, 0.2 * k)
+        if route is not None:
+            break
+
+    assert explorer.phase == "home", f"phase {explorer.phase} with nothing left unsure: {said}"
+    assert math.dist(route["points"][-1], (0.0, 0.0)) < 0.5, "the route home does not end at home"
+
+    return f"to the door ({end[0]:+.1f}, {end[1]:+.1f}), then home: {said[0][:60]}"
+
+
 def a_loop_closure_redraws_the_map():
     """What RTAB-Map buys over plain odometry: when it recognises somewhere,
     every pose behind it is corrected and the kept scans are redrawn. Without
@@ -993,6 +1046,7 @@ TESTS = [
     a_flying_drone_does_not_clear_the_floor_beneath_it,
     a_box_taken_away_is_marked_gone_through_noisy_depth,
     a_box_taken_away_during_a_map_correction_is_still_marked_gone,
+    exploring_goes_to_look_where_the_map_is_not_sure,
     a_loop_closure_redraws_the_map,
     a_redrawn_map_keeps_the_evidence_it_had,
     the_replica_puts_a_red_wall_where_it_is,

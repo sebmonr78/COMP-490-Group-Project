@@ -1,7 +1,7 @@
 """The run on disk, for building maps away from the drone (--record DIR).
 
 What an offload computer would be sent -- every third frame's stereo pair
-and lidar ring, and the IMU's tilt it was taken at -- so a bigger depth
+(full size, PNG) and lidar ring, and the IMU's tilt it was taken at -- so a bigger depth
 model and the slower maps can be made from it after (or beside) the drive,
 with the brain's own poses from its lidar_slam.jsonl.
 
@@ -24,7 +24,6 @@ import numpy as np
 from delta.rig import intrinsics_for
 
 EVERY = 3              # every third frame: ~3 a second at 9 frames a second
-WIDTH = 480            # pictures halved twice: what the offline depth ran on
 
 
 class Recorder:
@@ -84,12 +83,14 @@ class Recorder:
             if item is None:
                 return
 
+            # The pictures as sent, full size, as lossless PNG: halved, the
+            # offload's stereo matched half the disparity and its 2D map lost
+            # 0.02 (render_views.py in ~/delta-speedtest).
             frame_id, note, left, right, lidar = item
             h, w = left.shape[:2]
-            size = (WIDTH, round(h * WIDTH / w))
-            K = intrinsics_for(size[0], size[1], self.hfov)
+            K = intrinsics_for(w, h, self.hfov)
             np.savez(self.folder / "frames" / f"{frame_id:05d}.npz",
-                     left=cv2.resize(np.ascontiguousarray(left[..., :3]), size, interpolation=cv2.INTER_AREA),
-                     right=cv2.resize(np.ascontiguousarray(right[..., :3]), size, interpolation=cv2.INTER_AREA),
+                     left_png=cv2.imencode(".png", np.ascontiguousarray(left[..., :3]))[1],
+                     right_png=cv2.imencode(".png", np.ascontiguousarray(right[..., :3]))[1],
                      K=K.astype(np.float32), lidar=np.full(0, np.nan, np.float32) if lidar is None else lidar,
                      **{k: np.float64(v) for k, v in note.items()})

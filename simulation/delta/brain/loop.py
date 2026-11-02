@@ -46,6 +46,7 @@ from delta.brain import (
     cameras,
     config,
     depth as depth_module,
+    explore as explore_module,
     height as height_module,
     lidar_slam,
     localize,
@@ -81,6 +82,8 @@ class Route:
     target: tuple = (0.0, 0.0)
     label: str = ""
     index: int = 0
+    look: bool = False              # at its end, turn on the spot: round once...
+    face: tuple = None              # ...or until facing this
 
 
 class Latest:
@@ -178,6 +181,7 @@ class Brain:
         self.view = View()
         self.grid = None
         self.route = None
+        self.explorer = None           # explore.Explorer while exploring
 
         # The map cut into rooms (rooms.py): (fields, labels), redone every
         # rooms.every_seconds.
@@ -374,7 +378,7 @@ class Brain:
 
     def run(self):
         """Serve the sim until it disconnects, then save and stop."""
-        for loop in (self._perceive, self._publish, self._build_replica, self._do_chores):
+        for loop in (self._perceive, self._publish, self._build_replica, self._do_chores, self._explore):
             threading.Thread(
                 target=self._guarded(loop), daemon=True, name=loop.__name__
             ).start()
@@ -460,6 +464,27 @@ class Brain:
         elif name == "clear":
             with self.lock:
                 self.route = None
+                self.explorer = None
+        elif name == "explore":
+            fix = self.localizer.fixes.latest
+
+            if fix is None or fix.pose is None:
+                self.status("I do not know where I am yet.")
+                return
+
+            home, _ = self._body(fix.pose)
+
+            with self.lock:
+                self.explorer = explore_module.Explorer(self.settings.explore, tuple(home))
+                # Look round where it is first: the route tells the drone to turn.
+                self.route = Route(points=[tuple(home)], target=tuple(home), label="looking round", look=True)
+
+            self.status("Exploring: looking round first.")
+        elif name == "stop":
+            with self.lock:
+                self.explorer = None
+                self.route = None
+            self.status("Stopped exploring.")
         elif name == "save":
             self.save()
             self.status("Map saved.")
@@ -821,6 +846,48 @@ class Brain:
             )
             self.status(f"Route to {label}: {length:.1f} m, {len(points)} corners.")
 
+    def _explore(self):
+        """Exploring (explore.py), twice a second while it is on: where the
+        map is not sure, go and look, until nothing reachable is left; then
+        home."""
+        while self.running:
+            time.sleep(0.5)
+            explorer = self.explorer
+            fix = self.localizer.fixes.latest
+
+            if explorer is None or fix is None or fix.pose is None or self.grid is None:
+                continue
+
+            here, yaw = self._body(fix.pose)
+
+            with self.lock:
+                classes = self.grid.classes()
+                origin, resolution = self.grid.origin.copy(), self.grid.resolution
+
+            # Exploring drives on seen floor only: routes through unseen floor
+            # met what was there, and it sat stuck.
+            def nav(strict=True):
+                with self.lock:
+                    return navmap.build(self.grid, self.settings.navigation, wearer_xy=here,
+                                        wearer_radius=float(self.settings.drone.radius), allow_unknown=not strict)
+
+            said, route = explorer.step(classes, origin, resolution, nav, here, yaw, time.monotonic())
+
+            for text in said:
+                self.status(text)
+
+            with self.lock:
+                if self.explorer is not explorer:          # stopped meanwhile
+                    continue
+
+                if route is not None:
+                    self.route = Route(points=route["points"], target=route["target"], label=route["label"],
+                                       look=route["look"], face=route["face"])
+
+                if explorer.phase == "done":
+                    self.explorer = None
+                    self.route = None
+
     # -----------------------------------------------------------------
     # Telling the window what it knows
     # -----------------------------------------------------------------
@@ -1060,6 +1127,8 @@ class Brain:
                     "points": [list(p) for p in self.route.points],
                     "label": self.route.label,
                     "target": list(self.route.target),
+                    "look": self.route.look,
+                    "face": None if self.route.face is None else list(self.route.face),
                 }
 
             view = self.view

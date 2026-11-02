@@ -20,8 +20,12 @@ class Script:
         {"say": "take me to the fridge"}    type it to the glasses
         {"key": "identify"}                 Space; also "stop"
         {"roam": 3}                         walk to 3 random spots in turn
+        {"goto": [-19.6, -16.2]}            drive to Habitat (x, z) along the navmesh
+                                            (a given route's next stop)
         {"autopilot": 60}                   follow the brain's route, up to 60 s,
                                             until the glasses say "arrived"
+        {"explore": 900}                    the brain explores (E), up to 900 s,
+                                            until it says it is back home
         {"wait_for": "ready", "timeout": 300}   until the brain is ready
         {"screenshot": "name"}
         {"score": "name"}                   score the live map (outputs/eval/)
@@ -138,9 +142,17 @@ class Script:
         elif "roam" in step:
             self._roams = int(step["roam"])
             self._roam_mark = None
+        elif "goto" in step:
+            self._roam_mark = None
+            if not app.drive_to(*map(float, step["goto"])):
+                app.note(f"Script: no path to {step['goto']}.")
+                self._done = True
         elif "autopilot" in step:
             self._arrived = False
             app.autopilot = True
+        elif "explore" in step:
+            app.exploring = app.autopilot = True
+            app.command("explore", "Explore: go and look where the map is not sure.")
         elif "turn" in step:
             self._target = math.radians(float(step["turn"]))
             self._turn_speed = math.radians(float(step.get("speed", math.degrees(TURN_SPEED))))
@@ -232,6 +244,19 @@ class Script:
                     self._roams -= 1
                     app.start_roam()
 
+        elif "goto" in step:
+            # There -- or no progress for 8 s, as roaming gives up.
+            here = app.world.drone.floor_position
+
+            if app.roam is not None:
+                if self._roam_mark is None or math.hypot(here.x - self._roam_mark[0], here.z - self._roam_mark[1]) > 0.1:
+                    self._roam_mark = (here.x, here.z, self._elapsed)
+                elif self._elapsed - self._roam_mark[2] > 8.0:
+                    app.note("Script: stuck on the way; on to the next stop.")
+                    app.roam = None
+
+            self._done = app.roam is None
+
         elif "autopilot" in step:
             if self._arrived or self._elapsed >= float(step["autopilot"]):
                 app.autopilot = False
@@ -246,6 +271,14 @@ class Script:
                     print(f"[route] ended {off:.2f} m from the spot it was sent to "
                           f"({'reached' if off < 0.8 else 'NOT reached'}; routes stop ~0.5 m short)",
                           flush=True)
+
+        elif "explore" in step:
+            # Done when the brain is home: the window turns exploring off.
+            if not app.exploring or self._elapsed >= float(step["explore"]):
+                if app.exploring:
+                    app.command("stop", "Script: out of time exploring.")
+                app.exploring = app.autopilot = False
+                self._done = True
 
         elif "wait_for" in step:
             if app.brain is not None and app.brain.error:

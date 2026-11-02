@@ -261,6 +261,37 @@
   ],
   "replan_every": 2.0
  },
+ "explore": {
+  "_comment": [
+   "Exploring (explore.py): go and look where the map is not sure, until",
+   "nothing reachable is left; then home.",
+   "",
+   "min_patch_cells: frontier patches smaller than this many cells (5 cm) are",
+   "the ragged edge of seen floor, not a way into anywhere.",
+   "reach: a route to a patch may end this far from it, metres.",
+   "arrive: this close to a route's end counts as there.",
+   "look_degrees: how far to turn on the spot to look round where it starts.",
+   "look_spacing: arriving this far from every place it looked round, it",
+   "looks round again; nearer one, it only turns to face the patch, and",
+   "facing_degrees: the patch within this of straight ahead counts as looked",
+   "at (the cameras see 60 degrees either side).",
+   "looked_radius: a patch this close to where it already looked is not",
+   "gone to again (what a look there could not settle, another will not).",
+   "stuck_seconds: no closer to the route's end for this long: set aside.",
+   "retry_after: a place set aside is tried again this many places later.",
+   "candidates: plan to at most this many patches, nearest first, per choice."
+  ],
+  "min_patch_cells": 15,
+  "reach": 0.6,
+  "arrive": 0.4,
+  "look_degrees": 360,
+  "look_spacing": 3.0,
+  "facing_degrees": 50,
+  "looked_radius": 1.0,
+  "stuck_seconds": 8.0,
+  "retry_after": 4,
+  "candidates": 6
+ },
  "memory": {
   "directory": "outputs/memory",
   "autosave_seconds": 30.0,
