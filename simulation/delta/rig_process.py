@@ -106,12 +106,13 @@ class RigProcess:
 
         return None
 
-    def request(self, frame_id, translation, rotation_wxyz, lidar=None):
+    def request(self, frame_id, translation, rotation_wxyz, lidar=None, movers=None):
         """Draw the rig's pictures from here (the rig agent's pose) -- and,
         given `lidar` as (the sphere's centre, the head's heading), cast the
-        lidar's ring from there."""
+        lidar's ring from there. `movers` (movers.Movers.poses()) are put
+        where the window's are first, so the pictures show them."""
         self.busy = frame_id
-        self._connection.send((frame_id, frame_id % SLOTS, list(translation), list(rotation_wxyz), lidar))
+        self._connection.send((frame_id, frame_id % SLOTS, list(translation), list(rotation_wxyz), lidar, movers))
 
     def close(self):
         try:
@@ -134,6 +135,7 @@ def _serve(connection, memory_name, stage, true_depth, lidar_spec=None):
         import magnum as mn
 
         from delta import rig as rig_module
+        from delta.movers import mirror
         from delta.sim import SENSORS, Lidar, create_simulator, load_project_config, resolve_dataset_paths
 
         config = load_project_config()
@@ -151,6 +153,7 @@ def _serve(connection, memory_name, stage, true_depth, lidar_spec=None):
         node = simulator.agents[SENSORS].scene_node
         # No drone in this copy of the house: nothing of its own to skip.
         lidar = Lidar(lidar_spec, simulator, seed=11) if lidar_spec else None
+        movers = {}
         connection.send("ready")
     except Exception as error:      # anything at all: say so, and the window draws them itself
         connection.send(f"the camera process could not start: {error!r}")
@@ -165,7 +168,8 @@ def _serve(connection, memory_name, stage, true_depth, lidar_spec=None):
         if message is None:
             break
 
-        frame_id, slot, translation, (w, x, y, z), lidar_pose = message
+        frame_id, slot, translation, (w, x, y, z), lidar_pose, mover_poses = message
+        mirror(simulator, mover_poses, movers)
         node.translation = mn.Vector3(*translation)
         node.rotation = mn.Quaternion(mn.Vector3(x, y, z), w)
 

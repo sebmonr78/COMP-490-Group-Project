@@ -307,6 +307,10 @@ class LidarLocalizer:
         self.fixes.kill()
 
         if self._log is not None:
+            # Where every node ended up: with each frame's pose from its
+            # node, where the drive was by the end, loop closures and all.
+            with self._lock:
+                self._log.write(json.dumps({"final": np.round(self.graph.X, 4).tolist()}) + "\n")
             self._log.close()
 
     # -----------------------------------------------------------------
@@ -344,7 +348,8 @@ class LidarLocalizer:
         bm = self.maps.get(band)
         hit_nodes, inliers = None, 0
 
-        note = {"frame": frame.id, "t": round(frame.stamp, 2), "band": band, "lines": len(pts)}
+        note = {"frame": frame.id, "t": round(frame.stamp, 2), "band": band, "lines": len(pts),
+                "alt": round(float(frame.altitude or 0.0), 3)}
 
         if bm is not None and len(bm) >= 300 and len(pts) >= 60:
             new, share, rms, hit = icp(self.pose, pts, *bm.arrays())

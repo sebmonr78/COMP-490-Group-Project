@@ -169,6 +169,8 @@ class Examiner:
             "ceiling_brain": stats.get("ceiling"),
             # The rangefinder reading the brain last used, metres down.
             "range_down": stats.get("range_down"),
+            # Where the things that move or change truly are (east, north).
+            "movers": [[name, shape, round(p[0], 2), round(-p[2], 2)] for name, shape, p in self.movers.poses()],
             "flying": bool(self.world.flying),
             # The script's current {"label": ...}: which motion this is.
             "label": self.script.label if self.script is not None else None,
@@ -421,6 +423,66 @@ class Examiner:
 
         return math.dist(believed, truth[:2]), abs(math.degrees(yaw))
 
+    def _score_movers(self, classes, padding, lower, resolution, marks=None):
+        """What the brain's map made of the things that moved or changed
+        (delta/movers.py), against where they truly were, on the scored
+        map's own picture (`classes`, padded by `padding`):
+
+            walking  of the floor the person walked over, the share mapped
+                     solid -- should be none
+            here     of a box still standing, the share of its OUTLINE solid
+                     -- most (its inside is never seen: the floor there was
+                     seen free before it was put down, and stays so)
+            gone     of a box taken away, the share of its outline still
+                     solid -- none, once the brain has looked there again
+
+        `seen`: the share the map has anything for at all; `marked new` /
+        `marked gone`: the share the brain marked as having changed.
+        """
+        from delta.movers import SHAPES
+
+        movers = getattr(self, "movers", None)
+
+        if movers is None or not movers.history:
+            return {}
+
+        (top, _), (left, _) = padding
+        out = {}
+
+        for name, (shape, points) in movers.history.items():
+            mask = np.zeros(classes.shape, np.uint8)
+            half = int(round(SHAPES[shape][1][0] / resolution))
+
+            for x, z in points:
+                col = int(round((x - lower[0]) / resolution)) + left
+                row = int(round((z - lower[1]) / resolution)) + top
+
+                if shape == "person":
+                    cv2.circle(mask, (col, row), half, 1, -1)
+                else:
+                    cv2.rectangle(mask, (col - half, row - half), (col + half, row + half), 1, -1)
+
+            if shape != "person":
+                # A box's outline: the 10 cm ring inside its edge.
+                ring = mask.astype(bool) & ~cv2.erode(mask, np.ones((5, 5), np.uint8)).astype(bool)
+                mask = ring.astype(np.uint8)
+
+            inside = mask.astype(bool)
+
+            if not inside.any():
+                continue
+
+            status = "walking" if shape == "person" else ("here" if name in movers.things else "gone")
+            out[name] = {"status": status,
+                         "solid": round(float((classes[inside] == 2).mean()), 3),
+                         "seen": round(float((classes[inside] != 0).mean()), 3)}
+
+            if marks is not None:
+                out[name]["marked new"] = round(float((marks[inside] == 1).mean()), 3)
+                out[name]["marked gone"] = round(float((marks[inside] == 2).mean()), 3)
+
+        return out
+
     def score_map(self, name):
         """Score the brain's live map against the navmesh, for long-walk tests.
 
@@ -543,6 +605,9 @@ class Examiner:
             "stops": sum(1 for kind, text in self.transcript[getattr(self, "_scored_upto", 0):]
                          if text.endswith("Stop.")),
             **solid_scores,
+            "movers": self._score_movers(classes, padding, lower, resolution, cv2.warpAffine(
+                arrays["changes"].astype(np.uint8), affine, (width, height), flags=cv2.INTER_NEAREST,
+                borderValue=0) if arrays.get("changes") is not None else None),
         }
         self._scored_upto = len(self.transcript)
         print(f"[score] {json.dumps(result)}", flush=True)

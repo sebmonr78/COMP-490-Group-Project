@@ -465,6 +465,61 @@ def a_flying_drone_does_not_clear_the_floor_beneath_it():
     return "the footprint is free only when it is on the ground"
 
 
+def a_box_taken_away_is_marked_gone_through_noisy_depth():
+    """A box put down on clear floor is marked new; taken away, gone -- also
+    when classic stereo leaves the floor where it stood wobbling between free
+    and not sure, frame after frame, instead of plainly free."""
+    U, F, O = occupancy.UNKNOWN, occupancy.FREE, occupancy.OCCUPIED
+    changes = occupancy.Changes((1, 1), hold=5.0, persist=3.0)
+    t = 0.0
+
+    def run(classes, seconds):
+        nonlocal t
+        for k in range(int(seconds * 10)):
+            t += 0.1
+            changes.update(np.array([[classes[k % len(classes)]]], np.uint8), t)
+
+    run([F], 10)                      # clear floor, settled
+    run([O], 10)                      # a box put down
+    new = int(changes.marks[0, 0])
+    run([F, U, F, U, U], 10)          # taken away: free, not sure, free...
+    gone = int(changes.marks[0, 0])
+
+    assert new == occupancy.NEW, f"the box was not marked new (mark {new})"
+    assert gone == occupancy.GONE, f"the box taken away was not marked gone (mark {gone})"
+    assert changes.shown[0, 0] == F, "the map still shows the box"
+
+    return "marked new when put down, gone when taken away through free / not-sure wobble"
+
+
+def a_box_taken_away_during_a_map_correction_is_still_marked_gone():
+    """A loop closure redraws the map and the change tracker starts again
+    from it. A 60 cm box that went meanwhile is not explained by the map
+    shifting a few cm -- it is still marked gone. A wall that moved one cell
+    with the correction is taken as it is, unmarked."""
+    U, F, O = occupancy.UNKNOWN, occupancy.FREE, occupancy.OCCUPIED
+    classes = np.full((40, 40), F, np.uint8)
+    classes[:, 0:2] = O                                 # a wall
+    classes[20:32, 20:32] = O                           # the box, put down earlier
+    changes = occupancy.Changes(classes.shape, hold=5.0, persist=3.0)
+    changes.update(classes, 0.0)
+    changes.marks[20:32, 20:32] = occupancy.NEW
+
+    after = np.full((40, 40), F, np.uint8)
+    after[:, 1:3] = O                                   # the wall, a cell over
+    t = 10.0
+    changes.reset(after, t)
+    for _ in range(50):
+        t += 0.1
+        changes.update(after, t)
+
+    box = changes.marks[20:32, 20:32]
+    assert (box == occupancy.GONE).mean() > 0.9, f"{(box == occupancy.GONE).mean():.0%} of the box marked gone"
+    assert not changes.marks[:, :4].any(), "the wall's one-cell shift was marked as a change"
+
+    return f"{(box == occupancy.GONE).mean():.0%} of the box marked gone; the shifted wall unmarked"
+
+
 def a_loop_closure_redraws_the_map():
     """What RTAB-Map buys over plain odometry: when it recognises somewhere,
     every pose behind it is corrected and the kept scans are redrawn. Without
@@ -496,6 +551,47 @@ def a_loop_closure_redraws_the_map():
     assert (after == FREE).sum() > 0, "the redraw lost the map"
 
     return f"{kept} scans redrawn at corrected poses"
+
+
+def a_redrawn_map_keeps_the_evidence_it_had():
+    """Three frames from each of two spots 25 cm apart make the live map sure
+    of a wall 2 m ahead; one scan a spot is kept for redrawing. Redrawn once
+    each, the wall fell back to "not sure" after every loop closure. But a
+    person 1 m ahead in the kept frame only, gone by the next, is a passer-by
+    live, and must not be made solid by counting that frame three times.
+    (So a kept scan's hits count twice at most, and wall that only one spot
+    saw -- or saw past the person -- stays "not sure": about one cell in ten.
+    Drawn once each, none of the wall survived.)"""
+    settings = brain_config.load().occupancy
+    room = _room(0.15)
+    wall = np.minimum(room.depth, 2.0)
+    nearer = np.minimum(room.depth, 1.75)               # the same wall, from 25 cm on
+    person = wall.copy()
+    person[:280, 430:530] = 1.0
+
+    grid = occupancy.OccupancyGrid(settings, (0.0, 0.0))
+    spots = {7: np.eye(4), 8: np.eye(4)}
+    spots[8][0, 3] = 0.25
+
+    for anchor, pose in spots.items():
+        for depth in ((person, wall, wall) if anchor == 7 else (nearer, nearer, nearer)):
+            grid.add(occupancy.make_scan(depth, room.K, 0.15, settings, footprint=(0.0, 0.0, 0.15), anchor=anchor),
+                     pose)
+
+    live = grid.classes()
+    grid.rebuild(spots)
+    redrawn = grid.classes()
+    walls_live = int((live == occupancy.OCCUPIED).sum())
+    walls_redrawn = int(((redrawn == occupancy.OCCUPIED) & (live == occupancy.OCCUPIED)).sum())
+    there = np.round(grid.to_cells([[1.0, 0.0]])).astype(int)[0]
+    ghost = redrawn[there[1] - 1:there[1] + 2, there[0] - 1:there[0] + 2]
+
+    assert len(grid.scans) == 2, f"{len(grid.scans)} scans kept from two spots, not 2"
+    assert walls_live > 0, "six looks at a wall did not make it solid"
+    assert walls_redrawn >= 0.8 * walls_live, f"redrawn: {walls_redrawn} of {walls_live} wall cells still solid"
+    assert not (ghost == occupancy.OCCUPIED).any(), "the passer-by in the kept frame was redrawn solid"
+
+    return f"{walls_redrawn} of {walls_live} wall cells solid after the redraw; the passer-by not"
 
 
 # ---------------------------------------------------------------------
@@ -895,7 +991,10 @@ TESTS = [
     a_scan_marks_floor_free_and_walls_solid,
     a_table_is_occupied_and_what_is_under_it_is_not_free,
     a_flying_drone_does_not_clear_the_floor_beneath_it,
+    a_box_taken_away_is_marked_gone_through_noisy_depth,
+    a_box_taken_away_during_a_map_correction_is_still_marked_gone,
     a_loop_closure_redraws_the_map,
+    a_redrawn_map_keeps_the_evidence_it_had,
     the_replica_puts_a_red_wall_where_it_is,
     the_brain_knows_how_high_the_ceiling_is,
     noise_above_the_ceiling_does_not_raise_it,

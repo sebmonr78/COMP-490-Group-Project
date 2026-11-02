@@ -1,0 +1,31 @@
+[
+  {"wait_for": "ready", "timeout": 300},
+  {"wait": 3},
+
+  {"label": "look around the room, empty"},
+  {"tilt": -15},
+  {"turn": 360},
+
+  {"label": "a box appears"},
+  {"box": {"name": "box", "ahead": 2.0}},
+  {"turn": 360},
+  {"wait": 2},
+  {"score": "box_here"},
+
+  {"label": "a person walks past"},
+  {"person": {"name": "person", "ahead": 3.0, "across": 4.0, "speed": 0.8}},
+  {"turn": 360, "speed": 20},
+  {"remove": "person"},
+
+  {"label": "after the person"},
+  {"turn": 360},
+  {"wait": 2},
+  {"score": "person_gone"},
+
+  {"label": "the box is taken away"},
+  {"remove": "box"},
+  {"turn": 360},
+  {"wait": 2},
+  {"score": "box_gone"},
+  {"quit": true}
+]

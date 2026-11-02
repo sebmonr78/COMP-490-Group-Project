@@ -65,6 +65,12 @@ class Scan:
     # only the one height it sweeps.
     free_weight: float = 1.0
 
+    # How many frames this kept scan stands for: itself and those after it
+    # that were added in but not kept, until the next kept one. A redraw
+    # draws it that many times; drawn once, a redrawn map had a third of the
+    # evidence the live one had, and walls fell back to "not sure".
+    repeats: int = 1
+
     def world_from_base(self, node_poses):
         """Where the view was taken from, as the map currently has it."""
         if self.anchor not in node_poses:
@@ -257,6 +263,92 @@ def lidar_scan(ranges, bearings, lidar_height, offset, settings, anchor=0,
     )
 
 
+NEW, GONE = 1, 2
+
+# How many times a redrawn scan's hits count, at most (Scan.repeats).
+HIT_REPEATS = 2
+
+
+class Changes:
+    """What came and went in the map -- and what was only passing through.
+
+    The grid's own evidence already clears a person who walked past, once the
+    floor behind them is seen again; but for a few seconds they are a trail
+    of walls, and a box taken away leaves no word that it was ever there.
+    So every cell keeps its class and since when, and the map that is SHOWN
+    follows it only once it has held:
+
+        newly OCCUPIED     shown so after `persist` seconds -- a person
+                           walking past never is (the hazard reflex reacts
+                           to them at once, from the raw sensors)
+        newly FREE         likewise
+        first seen         at once: nothing was shown there before
+
+    and marks what changed after the map had settled:
+
+        NEW    shown FREE for `hold` seconds, then OCCUPIED (and held)
+        GONE   shown OCCUPIED for `hold` seconds, then FREE: it was here
+        a NEW cell freed again, or a GONE one filled again, loses its mark
+    """
+
+    def __init__(self, shape, hold=5.0, persist=3.0):
+        self.hold, self.persist = float(hold), float(persist)
+        self.state = np.zeros(shape, np.uint8)              # the latest class
+        self.since = np.zeros(shape, np.float32)            # ...and since when
+        self.shown = np.zeros(shape, np.uint8)              # what the map shows
+        self.shown_since = np.zeros(shape, np.float32)
+        self.marks = np.zeros(shape, np.uint8)              # NEW, GONE
+        self.marked_at = np.zeros(shape, np.float32)
+
+    def update(self, classes, now):
+        now = np.float32(now)
+        # A cell once seen keeps its class until the evidence crosses to the
+        # other one. With classic stereo a cell's evidence wobbles about the
+        # free threshold -- free, not sure, free -- and each wobble restarted
+        # its clock, so a box taken away never stayed free long enough to be
+        # marked gone, and kept its "new" mark.
+        classes = np.where((classes == UNKNOWN) & (self.state != UNKNOWN), self.state, classes)
+        changed = classes != self.state
+        self.state[changed] = classes[changed]
+        self.since[changed] = now
+
+        first = (self.shown == UNKNOWN) & (self.state != UNKNOWN)
+        settled = (now - self.since >= self.persist) & (self.shown != self.state) & (self.shown != UNKNOWN) \
+            & (self.state != UNKNOWN)
+        steady = now - self.shown_since >= self.hold
+
+        appeared = settled & (self.shown == FREE) & (self.state == OCCUPIED)
+        vanished = settled & (self.shown == OCCUPIED) & (self.state == FREE)
+        self.marks[appeared & steady] = NEW
+        self.marks[vanished & steady] = GONE
+        self.marks[appeared & (self.marks == GONE)] = 0     # it came back
+        self.marks[vanished & (self.marks == NEW)] = 0      # it left again
+        self.marked_at[(appeared | vanished) & steady] = now
+
+        update = first | settled
+        self.shown[update] = self.state[update]
+        self.shown_since[update] = now
+
+    def reset(self, classes, now):
+        """After the grid is redrawn at corrected poses: what a small shift of
+        the map explains -- something solid within 15 cm, before or after --
+        is taken at once and not marked. Anything else that differs still
+        has to hold, and is marked, as it would have been: taken at once
+        too, a box carried off while the map was being corrected left no
+        "gone" and kept its "new". Marks already made are kept."""
+        def near(solid):
+            return cv2.dilate(solid.astype(np.uint8), np.ones((7, 7), np.uint8)).astype(bool)
+
+        shifted = ((self.shown == OCCUPIED) & (classes == FREE) & near(classes == OCCUPIED)) \
+            | ((self.shown == FREE) & (classes == OCCUPIED) & near(self.shown == OCCUPIED))
+        real = (classes != self.shown) & ~shifted & (self.shown != UNKNOWN) & (classes != UNKNOWN)
+        self.state[:] = classes
+        self.since[:] = now
+        take = ~real
+        self.shown[take] = classes[take]
+        self.shown_since[take] = now
+
+
 def _band(settings, name, default):
     """(low, high) metres above the floor, from settings.<name>.band."""
     section = settings.get(name, {}) if hasattr(settings, "get") else {}
@@ -303,6 +395,7 @@ class OccupancyGrid:
         spacing = settings.keyframe_spacing
         self._spacing = (float(spacing[0]), math.radians(float(spacing[1])))
         self._last_kept = None
+        self._kept_now = []
 
     # -----------------------------------------------------------------
     # World and cells
@@ -338,6 +431,10 @@ class OccupancyGrid:
             self.scans.append(scan)
             self.scans.extend(more)
             self._last_kept = (x, y, yaw)
+            self._kept_now = [scan, *more]
+        else:
+            for kept in self._kept_now:
+                kept.repeats += 1
 
         self.version += 1
 
@@ -351,11 +448,11 @@ class OccupancyGrid:
             pose = scan.world_from_base(node_poses)
 
             if pose is not None:
-                self._integrate(scan, pose)
+                self._integrate(scan, pose, scan.repeats)
 
         self.version += 1
 
-    def _integrate(self, scan, world_from_base):
+    def _integrate(self, scan, world_from_base, times=1):
         x, y, yaw = frames.planar(world_from_base)
         cos, sin = math.cos(yaw), math.sin(yaw)
 
@@ -393,27 +490,31 @@ class OccupancyGrid:
             seen = free.astype(bool)
 
             window = self.logodds[r0:r1, c0:c1]
-            window[seen] += self.miss * scan.free_weight
+            window[seen] += self.miss * scan.free_weight * times
             np.clip(window, *self.limits, out=window)
 
             # Floor seen here: no wall stands on it.
             walls = self.walls[r0:r1, c0:c1]
-            walls[seen] += self.wall_miss * scan.free_weight
+            walls[seen] += self.wall_miss * scan.free_weight * times
             np.clip(walls, *self.wall_limits, out=walls)
 
         # The solid layer's own free floor: nothing at any height on it.
         if scan.solid_free is not None and len(scan.solid_free) >= 3:
             self._add_free(self.solid, np.round(self.to_cells(to_world(scan.solid_free))).astype(np.int32),
-                           scan.free_weight)
+                           scan.free_weight * times)
 
         # Hits after free, so a wall on the edge of the free area stays a wall.
-        self._add_hits(self.logodds, scan.hits, to_world, self.hit, self.limits[1])
+        # A redrawn scan's hits count at most HIT_REPEATS times: they are one
+        # frame's, noise and passers-by included, where live each frame had
+        # its own -- one look alone must not make something solid.
+        hit_times = min(times, HIT_REPEATS)
+        self._add_hits(self.logodds, scan.hits, to_world, self.hit * hit_times, self.limits[1])
 
         if scan.solid is not None:
-            self._add_hits(self.solid, scan.solid, to_world, self.hit, self.limits[1])
+            self._add_hits(self.solid, scan.solid, to_world, self.hit * hit_times, self.limits[1])
 
         if scan.walls is not None:
-            self._add_hits(self.walls, scan.walls, to_world, self.wall_hit, self.wall_limits[1])
+            self._add_hits(self.walls, scan.walls, to_world, self.wall_hit * hit_times, self.wall_limits[1])
 
     def _add_free(self, layer, polygon, weight=1.0):
         """One miss (times `weight`) for every cell inside a polygon of
@@ -493,7 +594,8 @@ class OccupancyGrid:
 
     def snapshot(self):
         """A copy to save from while this one goes on being drawn in: the
-        layers copied (milliseconds), the scans shared (never changed)."""
+        layers copied (milliseconds), the scans shared (only their repeats
+        ever change: a count, saved as it stands)."""
         twin = copy.copy(self)
         twin.logodds, twin.solid, twin.walls = self.logodds.copy(), self.solid.copy(), self.walls.copy()
         twin.scans = list(self.scans)
@@ -531,6 +633,8 @@ class OccupancyGrid:
             footprints=np.array([s.footprint for s in self.scans]).reshape(-1, 3),
             free=free, free_lengths=free_lengths,
             hits=hits, hit_lengths=hit_lengths,
+            free_weights=np.array([s.free_weight for s in self.scans], dtype=np.float32),
+            repeats=np.array([s.repeats for s in self.scans], dtype=np.int32),
         )
 
     def load(self, path):
@@ -562,11 +666,17 @@ class OccupancyGrid:
             self.solid[:] = 0.0
             solid = solid_free = [None] * len(data["anchors"])
 
+        # ...and before the lidar's free weight and the repeats were kept,
+        # every scan counted fully, once.
+        n = len(data["anchors"])
+        free_weights = data["free_weights"] if "free_weights" in data else np.ones(n, np.float32)
+        repeats = data["repeats"] if "repeats" in data else np.ones(n, np.int32)
+
         self.scans = [
-            Scan(int(anchor), pose, f, h, footprint, w, s, sf)
-            for anchor, pose, f, h, footprint, w, s, sf in zip(
+            Scan(int(anchor), pose, f, h, footprint, w, s, sf, float(fw), int(r))
+            for anchor, pose, f, h, footprint, w, s, sf, fw, r in zip(
                 data["anchors"], data["anchor_from_base"], free, hits,
-                data["footprints"], walls, solid, solid_free,
+                data["footprints"], walls, solid, solid_free, free_weights, repeats,
             )
         ]
 

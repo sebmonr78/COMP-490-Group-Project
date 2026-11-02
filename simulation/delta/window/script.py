@@ -39,6 +39,12 @@ class Script:
         {"land": true}                      come down and land
         {"tilt": 30}                        tilt the cameras to 30 degrees down
                                             (negative: up; 0: level)
+        {"person": {"name": "p", "ahead": 3, "across": 4, "speed": 0.8}}
+                                            a person walking back and forth
+                                            across the view, 3 m ahead
+        {"box": {"name": "b", "ahead": 2, "side": 0}}
+                                            a box put down 2 m ahead
+        {"remove": "b"}                     take it away (delta/movers.py)
         {"quit": true}
     """
 
@@ -109,6 +115,23 @@ class Script:
             self._done = True
         elif "label" in step:
             self.label = str(step["label"])
+            self._done = True
+        elif "person" in step or "box" in step:
+            # Placed relative to where the drone is and faces now, so a
+            # script works in any house.
+            shape = "person" if "person" in step else "box"
+            spec = step[shape]
+            here, forward = app.world.drone.floor_position, app.world.forward
+            left = (forward.z, -forward.x)                    # up x forward: left of the heading
+            ahead, side = float(spec.get("ahead", 2.0)), float(spec.get("side", 0.0))
+            centre = (here.x + forward.x * ahead + left[0] * side, here.z + forward.z * ahead + left[1] * side)
+            half = float(spec.get("across", 0.0)) / 2.0
+            app.movers.add(spec.get("name", shape), shape,
+                           (centre[0] - left[0] * half, centre[1] - left[1] * half),
+                           (centre[0] + left[0] * half, centre[1] + left[1] * half), float(spec.get("speed", 0.0)))
+            self._done = True
+        elif "remove" in step:
+            app.movers.remove(str(step["remove"]))
             self._done = True
         elif "quit" in step:
             app.running = False

@@ -534,6 +534,16 @@ class Brain:
     def _on_graph(self, poses):
         self.graph_dirty = True
 
+    def _changes(self):
+        """The rolling and solid layers' change trackers, for the grid there
+        is now (a new map starts them afresh)."""
+        if getattr(self, "_changes_for", None) is not self.grid:
+            shape = self.grid.logodds.shape
+            self._changes_for = self.grid
+            self._change_trackers = (occupancy.Changes(shape), occupancy.Changes(shape))
+
+        return self._change_trackers
+
     def _lidar_scans(self, frame, fix, lens_height, altitude):
         """The frame's lidar ring as a grid Scan, in a list (empty without one).
         The ring sits over the sphere's centre, half a baseline to the
@@ -577,6 +587,9 @@ class Brain:
 
             if self.grid is not None:
                 self.grid.rebuild(poses)
+                rolling, solid = self._changes()
+                rolling.reset(self.grid.classes(), self.last_stamp)
+                solid.reset(self.grid.solid_classes(), self.last_stamp)
 
         # Built only when asked for, the replica is not redrawn either.
         if self.replica_live:
@@ -1007,8 +1020,17 @@ class Brain:
                 if bounds is not None:
                     r0, r1, c0, c1 = bounds
 
-                    arrays["grid"] = self.grid.classes()[r0:r1, c0:c1]
-                    arrays["solid"] = self.grid.solid_classes()[r0:r1, c0:c1]
+                    # The map as it has SETTLED (occupancy.Changes): what
+                    # only passed through -- a person walking by -- is not
+                    # drawn, and what came or went is marked.
+                    rolling, solid = self._changes()
+                    rolling.update(self.grid.classes(), self.last_stamp)
+                    solid.update(self.grid.solid_classes(), self.last_stamp)
+                    marks = np.where(solid.marks > 0, solid.marks, rolling.marks)
+
+                    arrays["grid"] = rolling.shown[r0:r1, c0:c1].copy()
+                    arrays["solid"] = solid.shown[r0:r1, c0:c1].copy()
+                    arrays["changes"] = marks[r0:r1, c0:c1].copy()
 
                     # A copy for splitting into rooms, outside the lock.
                     if time.monotonic() - self._rooms_at >= float(self.settings.rooms.every_seconds) \

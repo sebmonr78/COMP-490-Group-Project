@@ -77,16 +77,18 @@ from delta import frames  # noqa: E402
 from delta import rig as rig_module  # noqa: E402
 from delta.brain import config as brain_config  # noqa: E402
 from delta.drone import FAST, TILT_SPEED, TURN_SPEED, WALK_SPEED  # noqa: E402
+from delta.movers import Movers  # noqa: E402
 from delta.rig_process import RigProcess  # noqa: E402
 from delta.sim import ClimbRate, Gyro, Imu, Lidar, Odometer, OpticalFlow, Rangefinder, World, first_hit  # noqa: E402
 from delta.window.background import Background  # noqa: E402
 from delta.window.colours import (  # noqa: E402
-    DOOR_COLOUR, DRONE_BELIEVED, DRONE_TRUE, FREE_COLOUR, KIND_COLOURS, OCCUPIED_COLOUR,
+    DOOR_COLOUR, DRONE_BELIEVED, DRONE_TRUE, FREE_COLOUR, GONE_COLOUR, KIND_COLOURS, NEW_COLOUR, OCCUPIED_COLOUR,
     PLACE_COLOUR, ROLL_UNDER_COLOUR, ROOM_COLOURS, ROUTE_COLOUR, TARGET_COLOUR, THING_COLOUR,
 )
 from delta.window.examiner import Alignment, Examiner  # noqa: E402
 from delta.window.link import BrainLink  # noqa: E402
 from delta.window.monitor import Monitor  # noqa: E402
+from delta.window.recorder import Recorder  # noqa: E402
 from delta.window.script import Script  # noqa: E402
 from delta.window.view3d import OrbitView, Painter  # noqa: E402
 
@@ -196,6 +198,9 @@ def parse_arguments():
                         help="where the brain's height comes from (oracle: Habitat's truth)")
     parser.add_argument("--trace", type=str, default=None,
                         help="write pose error and RTAB-Map health 4 times a second to this file (JSON lines)")
+    parser.add_argument("--record", type=str, default=None,
+                        help="save every third frame's stereo pair and lidar ring to this folder, and where the "
+                             "drone really was (for building maps from the run afterwards)")
     parser.add_argument("--no-tilt", action="store_true",
                         help="the brain ignores the IMU's pitch and roll (to see what that does)")
     parser.add_argument("--no-brain", action="store_true", help="just the sim, nothing to talk to")
@@ -342,6 +347,10 @@ class DroneApp(Examiner):
         self.frame_rate = float(self.settings.cameras.frame_rate)
 
         self.floor_height = float(self.world.drone.floor_position.y)
+        # People walking past, boxes put down and taken away (tests only:
+        # scripts' "person", "box" and "remove" steps).
+        self.movers = Movers(self.world.simulator, self.floor_height)
+        self.recorder = Recorder(args.record, self.rig, self.lidar) if args.record else None
         self._make_truth_layer()
 
         width, height = self.rig.resolution("process")
@@ -583,6 +592,9 @@ class DroneApp(Examiner):
         if self.cameras is not None:
             self.cameras.close()
 
+        if self.recorder is not None:
+            self.recorder.close()
+
         self.painter.close()
         self.world.close()
         pygame.quit()
@@ -757,6 +769,7 @@ class DroneApp(Examiner):
             self.world.descend(dt)
 
         self.world.settle(dt)
+        self.movers.step(dt)
 
         walk = (keys[pygame.K_UP] - keys[pygame.K_DOWN]) * WALK_SPEED * fast * dt
         turn = (keys[pygame.K_LEFT] - keys[pygame.K_RIGHT]) * TURN_SPEED * fast * dt
@@ -971,7 +984,8 @@ class DroneApp(Examiner):
         if cameras is not None and cameras.ready:
             if due and cameras.busy is None:
                 self._send_frame(draw=False)
-                cameras.request(self.frame_id - 1, *self.world.rig_pose(), lidar=getattr(self, "_lidar_pose", None))
+                cameras.request(self.frame_id - 1, *self.world.rig_pose(), lidar=getattr(self, "_lidar_pose", None),
+                                movers=self.movers.poses())
                 self.next_frame = self.clock + 1.0 / self.frame_rate
             return
 
@@ -992,6 +1006,10 @@ class DroneApp(Examiner):
         # notes stay here, in the window; none of it goes to the brain.
         with self.watch.part("cameras: truth notes"):
             self._note_truth(seen)
+
+            if self.recorder is not None:
+                self.recorder.truth(self.frame_id, self.clock, seen, self.world.heading, self.world.drone.pitch,
+                                    self._true_altitude(), self.world.flying, self.floor_height)
 
         if self.brain is not None and self.brain.connected:
             fields = {
@@ -1097,6 +1115,9 @@ class DroneApp(Examiner):
             if self.args.depth == "oracle":
                 pictures["true_depth"] = "true_depth"
 
+            if self.recorder is not None and self.recorder.wanted(self.frame_id):
+                self.recorder.sensors(self.frame_id, fields)
+
             self._pending = (fields, pictures)
 
         self.frame_id += 1
@@ -1128,6 +1149,9 @@ class DroneApp(Examiner):
 
             with self.watch.part("cameras: send"):
                 self.brain.send("frame", fields, arrays)
+
+            if self.recorder is not None:
+                self.recorder.pictures(fields["id"], arrays["left"], arrays["right"], arrays.get("lidar"))
 
         self._pending = None
 
@@ -1671,6 +1695,13 @@ class DroneApp(Examiner):
             colours[solid == 2] = OCCUPIED_COLOUR
             colours[(solid == 2) & (grid == 1)] = ROLL_UNDER_COLOUR
             colours[grid == 2] = OCCUPIED_COLOUR
+
+            # What came and went: new things blue, things gone orange.
+            changes = arrays.get("changes")
+
+            if changes is not None and changes.shape == grid.shape:
+                colours[changes == 1] = NEW_COLOUR
+                colours[changes == 2] = GONE_COLOUR
 
             mask = cv2.warpAffine(((grid > 0) | (solid > 0)).astype(np.uint8), affine, size,
                                   flags=cv2.INTER_NEAREST)
