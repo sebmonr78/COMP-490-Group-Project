@@ -163,6 +163,33 @@ SWEEP = 0.0
 # reported, the IMU's own error -- is left out. None: every return is kept.
 FLOOR = None
 
+# Scraping along a wall. The axle only counts rolling along the heading:
+# pressed against a wall at an angle the cage slides along it, 3.5 cm a frame
+# of which the axle counts the forward 1.5, and nothing in the scan holds the
+# pose ALONG that wall (it is the one direction WEAK leaves to the axle). The
+# brain was 1.1 m out after four seconds of it. But the match does say, every
+# frame, that the drone did not move INTO the wall, where the axle's step
+# along the heading says it did. Sliding is what fits both: the true step has
+# the axle's part along the heading and the match's part across the wall, and
+# those two fix it -- the rest of it, along the wall, is
+#     (the match's correction across the wall) x (left . along) / (left . across).
+# SLIDE = (a, b, c, d): taken only while the drone rolls with something
+# within b metres of it, one direction held and one not, and the slide so
+# worked out -- smoothed, a share c of each frame's -- has been over a metres
+# a frame for d frames running (what those frames slid is then taken at
+# once); never when the wall is square to the heading (no telling then).
+SLIDE = (0.01, 0.35, 0.3, 3)
+
+# In the air. Each height band's map is its own: nothing ties the map drawn
+# from 1.5 m to the one drawn from the floor but the pose the drone had when
+# it drew them. Matched to the high map through a hover, the pose was pulled
+# 15-20 cm and a degree to wherever that map happened to lie, the new nodes
+# drawn there, and the next hover pulled by those. AIR_MATCH False: flying,
+# the pose is the gyro's and the optical flow's alone (a hover of 20 s costs
+# them about 3 cm), the high map is drawn from that, and the floor's map
+# fixes the pose again on landing.
+AIR_MATCH = True
+
 # The gyro drifts about 0.002 degrees a frame; a match that turns the heading
 # by more than this in one frame is wrong, however well it fits (live runs
 # showed 1-4 degree slips from matches with 99% inliers). It is done again
@@ -236,7 +263,7 @@ def scan_lines(ranges, bearings, points=None):
     return p[line], np.stack([np.cos(a[line]), np.sin(a[line])], axis=1)
 
 
-def icp(pose, src, tree, mp, mn, schedule=None, hold_heading=False, kernel=None, weak=None):
+def icp(pose, src, tree, mp, mn, schedule=None, hold_heading=False, kernel=None, weak=None, told=None):
     """Point-to-line ICP of body points `src` onto map points `mp` (normals
     `mn`), from `pose`. Returns pose, inlier share, rms, which map points
     the inliers landed on. `hold_heading` moves the pose but never turns it.
@@ -270,6 +297,8 @@ def icp(pose, src, tree, mp, mn, schedule=None, hold_heading=False, kernel=None,
             on = np.abs(r) < 0.05
             val, vec = np.linalg.eigh(nr[on].T @ nr[on])
             held = int((val >= weak).sum())
+            if told is not None:                       # which directions the map held, which it did not
+                told.update(held=vec[:, val >= weak], loose=vec[:, val < weak])
             B = np.zeros((3, held + (0 if hold_heading else 1)))
             B[:2, :held] = vec[:, val >= weak]
             if not hold_heading:
@@ -514,6 +543,8 @@ class LidarLocalizer:
         self._last = None                  # (yaw reading, odometer, stamp) of the last frame
         self._pending = 0
         self._failed = 0                   # frames running whose match was not taken
+        self._slide = np.zeros(2)          # metres a frame it has been sliding along a wall, smoothed
+        self._sliding = (0, np.zeros(2))   # frames running it has, and what they slid, not yet taken
         self._run = []                     # nodes in a row the old map corrected alike
         self._ties_waiting = []            # edge indexes of the ties since the last re-solve
         self.node_poses = {}
@@ -610,7 +641,7 @@ class LidarLocalizer:
         note = {"frame": frame.id, "t": round(frame.stamp, 2), "band": band, "lines": len(pts),
                 "alt": round(float(frame.altitude or 0.0), 3)}
 
-        if bm is not None and len(bm) >= 300 and len(pts) >= ENOUGH:
+        if bm is not None and len(bm) >= 300 and len(pts) >= ENOUGH and (AIR_MATCH or frame.odometer is not None):
             how = {}
             if TRACK is not None and self._failed < LOST_AFTER:
                 wider = 1.0 + WIDEN * self._failed
@@ -622,10 +653,11 @@ class LidarLocalizer:
             jump, turn = math.hypot(*(new[:2] - self.pose[:2])), new[2] - self.pose[2]
             note.update(share=round(float(share), 2), rms=round(rms, 3), jump=round(jump, 3),
                         turn_deg=round(math.degrees(turn), 2))
+            told = {}
             if TURN_GAIN is not None and how:
                 start = self.pose.copy()
                 start[2] += TURN_GAIN * max(-MAX_TURN, min(MAX_TURN, turn))
-                new, share, rms, hit = icp(start, pts, *bm.arrays(), hold_heading=True, **how)
+                new, share, rms, hit = icp(start, pts, *bm.arrays(), hold_heading=True, told=told, **how)
                 jump, turn = math.hypot(*(new[:2] - self.pose[:2])), new[2] - self.pose[2]
             elif abs(turn) >= MAX_TURN:
                 new, share, rms, hit = icp(self.pose, pts, *bm.arrays(), hold_heading=True, **how)
@@ -633,7 +665,24 @@ class LidarLocalizer:
                 note["held_heading"] = True
             self._failed += 1
             if share > MIN_INLIERS and rms < MAX_RMS and jump < MAX_JUMP:
+                slid = np.zeros(2)
+                if SLIDE is not None and frame.odometer is not None and told.get("held") is not None \
+                        and told["held"].shape[1] == 1 and told["loose"].shape[1] == 1 \
+                        and float(np.nanmin(ring)) < SLIDE[1]:
+                    across, along = told["held"][:, 0], told["loose"][:, 0]
+                    left = np.array([-math.sin(new[2]), math.cos(new[2])])
+                    if abs(float(left @ across)) > 0.3:
+                        slid = float(across @ (new[:2] - self.pose[:2])) * float(left @ along) / float(left @ across) * along
+                self._slide = (1.0 - SLIDE[2]) * self._slide + SLIDE[2] * slid if SLIDE is not None else self._slide
                 self.pose, hit_nodes, inliers = new, bm.node[hit], len(hit)
+                if SLIDE is not None and math.hypot(*self._slide) > SLIDE[0] and float(slid @ self._slide) > 0.0:
+                    self._sliding = (self._sliding[0] + 1, self._sliding[1] + self._slide)
+                    if self._sliding[0] >= SLIDE[3]:
+                        self.pose[:2] += self._sliding[1]
+                        note["slid"] = [round(float(v), 3) for v in self._sliding[1]]
+                        self._sliding = (self._sliding[0], np.zeros(2))
+                else:
+                    self._sliding = (0, np.zeros(2))
                 self.stats["matched"] += 1
                 self._failed = 0
                 note["taken"] = True
