@@ -214,6 +214,22 @@ LOOK = 10
 FOUND = (0.5, 0.06)
 TWICE = (0.3, math.radians(6.0))
 
+# The gyro's own drift. A gyro's heading creeps at a rate that hardly
+# changes from minute to minute (this one's: about 0.02 degrees a second,
+# 1.2 a minute). Where the scan holds the heading well the match takes it
+# out as it comes. Where it does not -- through a doorway into a room not
+# yet mapped, or with a match not taken -- it goes into the pose, and so
+# into the map drawn from there on: on three live drives of the old route
+# the heading was 1.2 degrees off by the tenth stop, the position 20-34 cm,
+# until the drone was back in the first rooms. But the drift shows: the pose's
+# heading less the gyro's falls steadily, and the slope of that over the
+# last GYRO_DRIFT[0] seconds of matches taken (at least GYRO_DRIFT[1] seconds
+# of them) is the drift, to a few thousandths of a degree a second. It is
+# taken off every turn the gyro reports -- never more than GYRO_DRIFT[2]
+# radians a second, and changed by no more than GYRO_DRIFT[3] at a time (once
+# a second or so). None: the gyro is used as it reads.
+GYRO_DRIFT = (180.0, 40.0, 0.001, 0.00003)
+
 # The gyro drifts about 0.002 degrees a frame; a match that turns the heading
 # by more than this in one frame is wrong, however well it fits (live runs
 # showed 1-4 degree slips from matches with 99% inliers). It is done again
@@ -607,6 +623,9 @@ class LidarLocalizer:
         self._last = None                  # (yaw reading, odometer, stamp) of the last frame
         self._pending = 0
         self._failed = 0                   # frames running whose match was not taken
+        self._gyro_sum = 0.0               # the gyro's turns added up, as it reads
+        self._gyro_seen = []               # (stamp, pose heading less that) at matches taken
+        self._gyro_drift = 0.0             # radians a second the gyro creeps, as last worked out
         self.lost = False                  # moved without knowing where to: nothing is drawn until found
         self._doubt = 0                    # frames running the scan has contradicted the map
         self._looked = None                # (frame count, where locate said, the seed then): to be said twice
@@ -668,6 +687,9 @@ class LidarLocalizer:
         if self._last is not None:
             last_yaw, last_odometer, last_stamp = self._last
             turn = float(_wrap(yaw - last_yaw)) if yaw is not None and last_yaw is not None else 0.0
+            self._gyro_sum += turn
+            if GYRO_DRIFT is not None:
+                turn -= self._gyro_drift * max(0.0, frame.stamp - last_stamp)
             step = np.zeros(2)
             moved = (turn, step)
             if frame.odometer is not None and last_odometer is not None:
@@ -761,6 +783,19 @@ class LidarLocalizer:
                 self.stats["matched"] += 1
                 self._failed = 0
                 note["taken"] = True
+                if GYRO_DRIFT is not None:
+                    seen = self._gyro_seen
+                    seen.append((frame.stamp, self.pose[2] - self._gyro_sum))
+                    while seen and seen[0][0] < frame.stamp - GYRO_DRIFT[0]:
+                        seen.pop(0)
+                    if len(seen) >= 50 and seen[-1][0] - seen[0][0] >= GYRO_DRIFT[1] and len(seen) % 10 == 0:
+                        t, off = np.array(seen).T
+                        slope = float(np.polyfit(t - t[0], off, 1)[0])
+                        # A gyro's drift changes slowly: a slope that says otherwise is the
+                        # pose's own heading going wrong, and is followed only a little.
+                        wanted = max(-GYRO_DRIFT[2], min(GYRO_DRIFT[2], -slope))
+                        self._gyro_drift += max(-GYRO_DRIFT[3], min(GYRO_DRIFT[3], wanted - self._gyro_drift))
+                        note["gyro_drift_deg_s"] = round(math.degrees(self._gyro_drift), 4)
 
         if AWARE and not note.get("taken") and bm is not None and len(bm) >= 300 and len(pts) >= ENOUGH:
             tree, mp, _ = bm.arrays()
