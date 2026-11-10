@@ -692,6 +692,11 @@ def find_spot_near(pathfinder, origin, distance=2.0):
     """
     origin = mn.Vector3(origin)
 
+    # On the same piece of floor as the origin: snapped to whatever ground was
+    # nearest, the drone of house 103997424_171030444 started on 1.5 m2 of
+    # navmesh walled off from the other 66, with no path to anywhere.
+    island = pathfinder.get_island(origin)
+
     for step in range(8):
         angle = step * (math.pi / 4.0)
 
@@ -701,7 +706,7 @@ def find_spot_near(pathfinder, origin, distance=2.0):
             origin.z + math.sin(angle) * distance,
         ]
 
-        snapped = pathfinder.snap_point(candidate)
+        snapped = pathfinder.snap_point(candidate, island_index=island)
 
         # snap_point returns NaN when there is no navigable ground nearby.
         if not all(value == value for value in snapped):

@@ -190,6 +190,30 @@ SLIDE = (0.01, 0.35, 0.3, 3)
 # fixes the pose again on landing.
 AIR_MATCH = True
 
+# Picked up and put down somewhere else. Nothing the drone carries says so:
+# the axle did not roll, the flow saw nothing. Left alone, the brain turned a
+# new node at the old pose, matched the next scans to that, and drew the new
+# room over the old one -- 10 to 17 m out for the rest of the drive, and the
+# map spoiled (bench_drive.py's teleport step). What does say so is the map:
+# the scan lies across walls that were mapped, and on none of them.
+#   DOUBT = (covered, on, frames): a scan not matched, with `covered` of its
+#     points within half a metre of the band's map (the place IS mapped) and
+#     under `on` of them within 7 cm of it, is a contradiction; nothing is
+#     drawn while there is one, and after `frames` of them running the drone
+#     is LOST: every fix says so (ok False: the mapper holds off).
+#   Lost, every LOOK frames the scan is laid on the whole of the band's map,
+#     every place and heading (locate, below). FOUND = (score, lead): the
+#     best place must score that much, by that much more than any other
+#     place; refined, both directions held; and twice running, the second
+#     where the first said after the turn and roll in between (TWICE: metres,
+#     radians). Then it is there: a new node, tied to the old one that drew
+#     most of what it lies on, and tracking goes on.
+AWARE = True
+DOUBT = (0.6, 0.25, 4)
+LOOK = 10
+FOUND = (0.5, 0.06)
+TWICE = (0.3, math.radians(6.0))
+
 # The gyro drifts about 0.002 degrees a frame; a match that turns the heading
 # by more than this in one frame is wrong, however well it fits (live runs
 # showed 1-4 degree slips from matches with 99% inliers). It is done again
@@ -345,6 +369,46 @@ def search(pose, pts, mp, reach, swing, cell=CELL, sigma=0.05):
     away = (yy - y) ** 2 + (xx - x) ** 2 >= 3 ** 2
     best = np.array([pose[0] + (x - h) * cell, pose[1] + (y - h) * cell, pose[2] + turns[a]])
     return best, float(S[a, y, x]), float(S[:, away].max())
+
+
+def locate(pts, mp, cell=0.1, every=3, sigma=0.1):
+    """Where on the whole of the map `mp` the scan `pts` (body frame) best
+    lies: every place, `cell` apart, at every heading, `every` degrees apart,
+    scored by the share of the scan on the map (1 on a map point, falling off
+    over `sigma`). Returns the best pose, its score, and the best score of
+    any other place (half a metre or more away, or turned 10 degrees or
+    more)."""
+    far = min(float(np.max(np.linalg.norm(pts, axis=1))), 10.0)
+    pts = pts[np.linalg.norm(pts, axis=1) <= far]
+    r = int(math.ceil(far / cell)) + 1
+    lo = mp.min(axis=0) - (r + 2) * cell
+    n = np.ceil((mp.max(axis=0) + (r + 2) * cell - lo) / cell).astype(int) + 1
+    empty = np.ones((n[1], n[0]), np.uint8)
+    ij = np.floor((mp - lo) / cell).astype(int)
+    empty[ij[:, 1], ij[:, 0]] = 0
+    sigmas = np.minimum(cv2.distanceTransform(empty, cv2.DIST_L2, 3) * (cell / sigma), 8.0)
+    like = np.exp(-0.5 * sigmas ** 2).astype(np.float32)
+
+    tops = []                                           # (score, x, y, heading) of each heading's best two places
+    for degrees in range(0, 360, every):
+        th = math.radians(degrees)
+        c = np.floor(pts @ _rot(th).T / cell).astype(int) + r
+        scan = np.zeros((2 * r + 1, 2 * r + 1), np.float32)
+        np.add.at(scan, (c[:, 1], c[:, 0]), 1.0)
+        score = cv2.matchTemplate(like, scan, cv2.TM_CCORR) / len(pts)
+        for _ in range(2):
+            i, j = np.unravel_index(int(np.argmax(score)), score.shape)
+            tops.append((float(score[i, j]), lo[0] + (j + r + 0.5) * cell, lo[1] + (i + r + 0.5) * cell, th))
+            score[max(0, i - 5):i + 6, max(0, j - 5):j + 6] = 0.0
+
+    tops.sort(key=lambda t: -t[0])
+    best = tops[0]
+    other = 0.0
+    for t in tops[1:]:
+        if math.hypot(t[1] - best[1], t[2] - best[2]) >= 0.5 or abs(float(_wrap(t[3] - best[3]))) >= math.radians(10.0):
+            other = t[0]
+            break
+    return np.array(best[1:]), best[0], other
 
 
 class Graph:
@@ -543,6 +607,10 @@ class LidarLocalizer:
         self._last = None                  # (yaw reading, odometer, stamp) of the last frame
         self._pending = 0
         self._failed = 0                   # frames running whose match was not taken
+        self.lost = False                  # moved without knowing where to: nothing is drawn until found
+        self._doubt = 0                    # frames running the scan has contradicted the map
+        self._looked = None                # (frame count, where locate said, the seed then): to be said twice
+        self._since_look = 0
         self._slide = np.zeros(2)          # metres a frame it has been sliding along a wall, smoothed
         self._sliding = (0, np.zeros(2))   # frames running it has, and what they slid, not yet taken
         self._run = []                     # nodes in a row the old map corrected alike
@@ -550,7 +618,7 @@ class LidarLocalizer:
         self.node_poses = {}
         self.fixes = _Fixes()
         self.stats = {"source": "lidar", "nodes": 0, "ties": 0, "solves": 0, "matched": 0, "frames": 0, "ms": 0.0,
-                      "closures": 0}
+                      "closures": 0, "moved": 0, "found": 0, "state": "tracking"}
         self._lock = threading.Lock()
 
     # -----------------------------------------------------------------
@@ -565,7 +633,7 @@ class LidarLocalizer:
             k = len(self.graph.X) - 1
             node = self.node_poses[k]
             pose = self._lens(self.pose)
-            fix = Fix(frame=frame.id, ok=True, pose=pose, anchor=k,
+            fix = Fix(frame=frame.id, ok=not self.lost, pose=pose, anchor=k,
                       anchor_from_base=np.linalg.inv(node) @ pose, inliers=inliers,
                       loop=tied, map=0, root_map=0, ms=(time.perf_counter() - started) * 1000.0)
             self.stats["frames"] += 1
@@ -641,6 +709,13 @@ class LidarLocalizer:
         note = {"frame": frame.id, "t": round(frame.stamp, 2), "band": band, "lines": len(pts),
                 "alt": round(float(frame.altitude or 0.0), 3)}
 
+        if AWARE and self.lost:
+            self._look_for_itself(pts, nrm, band, frame, note)
+            if self._log is not None:
+                note["pose"] = [round(float(v), 3) for v in self.pose]
+                self._log.write(json.dumps(note) + "\n")
+            return 0, 0
+
         if bm is not None and len(bm) >= 300 and len(pts) >= ENOUGH and (AIR_MATCH or frame.odometer is not None):
             how = {}
             if TRACK is not None and self._failed < LOST_AFTER:
@@ -687,9 +762,26 @@ class LidarLocalizer:
                 self._failed = 0
                 note["taken"] = True
 
+        if AWARE and not note.get("taken") and bm is not None and len(bm) >= 300 and len(pts) >= ENOUGH:
+            tree, mp, _ = bm.arrays()
+            away, _ = tree.query(pts @ _rot(self.pose[2]).T + self.pose[:2], distance_upper_bound=0.5)
+            covered, on = float(np.mean(np.isfinite(away))), float(np.mean(away < 0.07))
+            self._doubt = self._doubt + 1 if covered >= DOUBT[0] and on < DOUBT[1] else 0
+            note["doubt"] = [self._doubt, round(covered, 2), round(on, 2)]
+            if self._doubt >= DOUBT[2]:
+                self.lost, self._looked, self._since_look = True, None, LOOK
+                self.stats["moved"] += 1
+                self.stats["state"] = "moved: looking for where I am"
+                note["lost"] = True
+        elif note.get("taken"):
+            self._doubt = 0
+
         if self._log is not None:
             note["pose"] = [round(float(v), 3) for v in self.pose]
             self._log.write(json.dumps(note) + "\n")
+
+        if AWARE and (self._doubt or self.lost):
+            return 0, 0                                # nothing is drawn on a contradiction
 
         g = self.graph
         k = len(g.X) - 1
@@ -746,6 +838,58 @@ class LidarLocalizer:
                                         "pose": [round(float(v), 3) for v in self.pose]}) + "\n")
 
         return inliers, tied
+
+    def _look_for_itself(self, pts, nrm, band, frame, note):
+        """Lost: every LOOK frames, where on the whole of this band's map the
+        scan lies (locate); found when two looks running agree. Then a new
+        node there, tied to the old node that drew most of what it lies on."""
+        self._since_look += 1
+        bm = self.maps.get(band)
+
+        if self._since_look < LOOK or bm is None or len(bm) < 300 or len(pts) < ENOUGH:
+            return
+
+        self._since_look = 0
+        tree, mp, mn = bm.arrays()
+        where, score, other = locate(pts, mp)
+        note["look"] = [round(float(score), 2), round(float(other), 2)]
+
+        if score < FOUND[0] or score - other < FOUND[1]:
+            self._looked = None
+            return
+
+        near = np.linalg.norm(mp - where[:2], axis=1) < 11.0
+        best, _, _ = search(where, pts, mp[near], 0.3, 4)
+        fine, share, _, hit = icp(best, pts, cKDTree(mp[near]), mp[near], mn[near], schedule=[0.10] * 6,
+                                  kernel=[0.05, 0.05, 0.04, 0.04, 0.03, 0.03], weak=WEAK)
+        held = float(np.linalg.eigvalsh(mn[near][hit].T @ mn[near][hit])[0]) if len(hit) else 0.0
+        note["look"] += [round(float(share), 2), round(held, 1)]
+
+        if share < CLEAR[0] or held < HELD:
+            self._looked = None
+            return
+
+        before, self._looked = self._looked, (fine, self.seed.copy())
+
+        if before is None:
+            return
+
+        # The last look, carried on by what the gyro and axle have said since.
+        carried = _compose(before[0], _compose(_inverse(before[1]), self.seed))
+
+        if math.hypot(*(carried[:2] - fine[:2])) > TWICE[0] or abs(float(_wrap(carried[2] - fine[2]))) > TWICE[1]:
+            return
+
+        g = self.graph
+        j = int(np.bincount(bm.node[near][hit]).argmax())
+        self.pose = fine.copy()
+        k = self._add_node(pts, nrm, band, frame.stamp)
+        g.edges.append((j, k, _compose(_inverse(g.X[j]), fine), SIGMA["tie"][0], math.radians(SIGMA["tie"][1]), True))
+        self.maps.setdefault(band, BandMap()).add(*g.drawn(k), k)
+        self.lost, self._doubt, self._looked, self._failed = False, 0, None, 0
+        self.stats["found"] += 1
+        self.stats["state"] = "tracking"
+        note["found"] = [round(float(v), 3) for v in fine]
 
     def _relocate(self, k, pts, nrm, band, stamp):
         """Lay node `k`'s scan on the old map round the pose (RELOCATE,

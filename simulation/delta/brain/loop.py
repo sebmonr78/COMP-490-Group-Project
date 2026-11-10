@@ -736,6 +736,16 @@ class Brain:
 
             fix = self.localizer.fix(frame.id, timeout=2.0)
 
+            # Picked up and put down somewhere else: the localizer says so
+            # (its scan contradicts the map), and nothing is mapped until it
+            # has found itself again.
+            moved = bool(getattr(self.localizer, "lost", False))
+
+            if moved != getattr(self, "_moved", False):
+                self._moved = moved
+                self.status("I have been moved. Looking for where I am; not mapping until I know." if moved
+                            else "I know where I am again.")
+
             if fix is None or not fix.ok or not self._localized(fix):
                 continue
 
