@@ -39,12 +39,50 @@ from delta.brain.localize import Fix, _Fixes
 NODE_STEP, NODE_TURN = 0.25, math.radians(15)
 TIE_AGE = 5.0                  # seconds: a match to map older than this ties two nodes
 BAND = 0.3                     # metres: scans are matched to map drawn at about their own height
-EVERY = 20                     # ties between re-solves, when none disagreed with the steps
+EVERY = None                   # ties between re-solves of the graph; None: it is never re-solved
 CELL = 0.05                    # the map keeps one point per 5 cm cell, the first that fell in it
 
 # ICP: correspondence distances, coarse to fine, and what a good match is.
 SCHEDULE = [0.5] * 4 + [0.3] * 4 + [0.15] * 8
 MIN_INLIERS, MAX_RMS, MAX_JUMP = 0.45, 0.06, 0.5
+
+# Tracking. The gyro and odometry put a frame within a centimetre or two of
+# where it is, so its scan is matched to the map within TRACK of that (metres,
+# a step each) -- not SCHEDULE's half metre, which is only for a drone that
+# has been lost LOST_AFTER frames running. None: SCHEDULE always, as it was
+# until 2026-11-10.
+#
+# Why: climbing on the spot, what the lidar sees changes (over a counter, to
+# the wall behind it) and nothing in the map drawn lower down matches it. The
+# walls that do match mostly run one way; along them nothing holds the pose,
+# and the points with no true match dragged it 18-35 cm in a frame or two to
+# where more of them were NEAR something (~/delta-speedtest/match_picture.py:
+# 60 points' worth holding one direction, 1 to 9 the other, all of the error
+# along the other). So:
+#   KERNEL  each step's sigma (metres) for Welsch's weights, exp(-r^2/2s^2):
+#           a point off its wall is let go of, where Huber's pulled on it
+#           however far off it was. None: Huber at 3 cm.
+#   WEAK    points' worth. A direction fewer of the scan's points ON the map
+#           (within 5 cm) hold than this is not corrected by the match: the
+#           pose stays, along it, where the gyro and odometry put it. (Zhang
+#           and Singh 2016's solution remapping, as LOAM does.) None: never.
+#   WIDEN   every frame gone without a match taken, TRACK (and KERNEL) reach
+#           this much further, as a share of themselves. 0: they do not --
+#           tried at 0.25 it mended one slip (setting off, the axle counted
+#           1.5 cm a frame of a true 3.5, and four frames without a match put
+#           the drone past 15 cm of reach) and made the long route worse on
+#           five nudges of six.
+#
+# Measured on six recorded drives with four to six nudges each (1e-7 rad on
+# the gyro; slam_eval.py), median error, typical / worst nudge: the old
+# 23-stop route 33 / 52 cm -> 7.5 / 18 cm; the others 1.4-6.9 -> 1.1-4.7 cm.
+# With this the graph is never re-solved (EVERY, SOLVE_ON_SNAP): its
+# re-solves moved the drone 8-31 cm at once, and more often to the worse.
+TRACK = [0.15] * 8
+KERNEL = [0.08, 0.08, 0.06, 0.06, 0.04, 0.04, 0.03, 0.03]
+WEAK = 8
+WIDEN = 0.0
+LOST_AFTER = 10
 
 # The gyro drifts about 0.002 degrees a frame; a match that turns the heading
 # by more than this in one frame is wrong, however well it fits (live runs
@@ -60,7 +98,7 @@ AGREE_PER_DEGREE = 0.0
 
 # A step that fell back on the gyro and odometry (they and the matcher
 # disagreed) also re-solves the graph at once, when ties are waiting.
-SOLVE_ON_SNAP = True
+SOLVE_ON_SNAP = False
 
 # Keep a re-solve only if the scan of the moment fits what was mapped here
 # more than TIE_AGE before at least about as well after it as before: one
@@ -118,13 +156,15 @@ def scan_lines(ranges, bearings):
     return p[line], np.stack([np.cos(a[line]), np.sin(a[line])], axis=1)
 
 
-def icp(pose, src, tree, mp, mn, schedule=SCHEDULE, hold_heading=False):
+def icp(pose, src, tree, mp, mn, schedule=None, hold_heading=False, kernel=None, weak=None):
     """Point-to-line ICP of body points `src` onto map points `mp` (normals
     `mn`), from `pose`. Returns pose, inlier share, rms, which map points
-    the inliers landed on. `hold_heading` moves the pose but never turns it."""
+    the inliers landed on. `hold_heading` moves the pose but never turns it.
+    `kernel` and `weak`: KERNEL and WEAK above; with a kernel the inliers
+    are the points ON the map (within 5 cm), not near it."""
     x, y, th = pose
     k = r = idx = None
-    for maxd in schedule:
+    for step, maxd in enumerate(SCHEDULE if schedule is None else schedule):
         w = src @ _rot(th).T + (x, y)
         dist, idx = tree.query(w, distance_upper_bound=maxd)
         k = np.isfinite(dist)
@@ -135,13 +175,32 @@ def icp(pose, src, tree, mp, mn, schedule=SCHEDULE, hold_heading=False):
         c, s = math.cos(th), math.sin(th)
         dth = np.stack([-s * ps[:, 0] - c * ps[:, 1], c * ps[:, 0] - s * ps[:, 1]], axis=1)
         J = np.stack([nr[:, 0], nr[:, 1], np.sum(nr * dth, axis=1)], axis=1)
-        wt = np.minimum(1.0, 0.03 / np.maximum(np.abs(r), 1e-9))         # Huber at 3 cm
-        if hold_heading:
-            J = J[:, :2]
-        H = J.T @ (J * wt[:, None]) + np.diag([1e-6, 1e-6, 1e-4][:J.shape[1]])
-        d = -np.linalg.solve(H, J.T @ (wt * r))
+        if kernel is None:
+            wt = np.minimum(1.0, 0.03 / np.maximum(np.abs(r), 1e-9))     # Huber at 3 cm
+        else:
+            wt = np.exp(-0.5 * (r / kernel[min(step, len(kernel) - 1)]) ** 2)
+        if weak is None:
+            if hold_heading:
+                J = J[:, :2]
+            H = J.T @ (J * wt[:, None]) + np.diag([1e-6, 1e-6, 1e-4][:J.shape[1]])
+            d = -np.linalg.solve(H, J.T @ (wt * r))
+        else:
+            # x and y only along what the points ON the map hold.
+            H = J.T @ (J * wt[:, None]) + np.diag([1e-6, 1e-6, 1e-4])
+            on = np.abs(r) < 0.05
+            val, vec = np.linalg.eigh(nr[on].T @ nr[on])
+            held = int((val >= weak).sum())
+            B = np.zeros((3, held + (0 if hold_heading else 1)))
+            B[:2, :held] = vec[:, val >= weak]
+            if not hold_heading:
+                B[2, -1] = 1.0
+            d = B @ -np.linalg.solve(B.T @ H @ B, B.T @ (J.T @ (wt * r))) if B.shape[1] else np.zeros(3)
         x, y = x + d[0], y + d[1]
         th = th if hold_heading else th + d[2]
+    if kernel is not None:
+        on = np.abs(r) < 0.05
+        rms = float(np.sqrt(np.mean(r[on] ** 2))) if on.sum() >= 60 else 1.0
+        return np.array([x, y, th]), on.sum() / len(src), rms, idx[k][on]
     rms = float(np.sqrt(np.mean(np.minimum(r ** 2, 0.15 ** 2))))
     return np.array([x, y, th]), k.sum() / len(src), rms, idx[k]
 
@@ -294,6 +353,7 @@ class LidarLocalizer:
         self.seed = np.zeros(3)            # the same from the gyro and odometry alone
         self._last = None                  # (yaw reading, odometer, stamp) of the last frame
         self._pending = 0
+        self._failed = 0                   # frames running whose match was not taken
         self._ties_waiting = []            # edge indexes of the ties since the last re-solve
         self.node_poses = {}
         self.fixes = _Fixes()
@@ -372,17 +432,26 @@ class LidarLocalizer:
                 "alt": round(float(frame.altitude or 0.0), 3)}
 
         if bm is not None and len(bm) >= 300 and len(pts) >= 60:
-            new, share, rms, hit = icp(self.pose, pts, *bm.arrays())
+            how = {}
+            if TRACK is not None and self._failed < LOST_AFTER:
+                wider = 1.0 + WIDEN * self._failed
+                how = {"schedule": [d * wider for d in TRACK], "weak": WEAK,
+                       "kernel": None if KERNEL is None else [k * wider for k in KERNEL]}
+            else:
+                note["wide"] = True
+            new, share, rms, hit = icp(self.pose, pts, *bm.arrays(), **how)
             jump, turn = math.hypot(*(new[:2] - self.pose[:2])), new[2] - self.pose[2]
             note.update(share=round(float(share), 2), rms=round(rms, 3), jump=round(jump, 3),
                         turn_deg=round(math.degrees(turn), 2))
             if abs(turn) >= MAX_TURN:
-                new, share, rms, hit = icp(self.pose, pts, *bm.arrays(), hold_heading=True)
+                new, share, rms, hit = icp(self.pose, pts, *bm.arrays(), hold_heading=True, **how)
                 jump, turn = math.hypot(*(new[:2] - self.pose[:2])), 0.0
                 note["held_heading"] = True
+            self._failed += 1
             if share > MIN_INLIERS and rms < MAX_RMS and jump < MAX_JUMP:
                 self.pose, hit_nodes, inliers = new, bm.node[hit], len(hit)
                 self.stats["matched"] += 1
+                self._failed = 0
                 note["taken"] = True
 
         if self._log is not None:
@@ -427,7 +496,7 @@ class LidarLocalizer:
                 tied = 1
 
         solved = undone = False
-        if self._pending and ((snap and SOLVE_ON_SNAP) or self._pending >= EVERY):
+        if self._pending and ((snap and SOLVE_ON_SNAP) or (EVERY is not None and self._pending >= EVERY)):
             solved = True
             undone = not self._solve(new_k, pts, nrm, band, frame.stamp)
         else:
