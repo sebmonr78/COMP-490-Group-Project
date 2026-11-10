@@ -29,6 +29,7 @@ import math
 import threading
 import time
 
+import cv2
 import numpy as np
 import scipy.sparse as sp
 from scipy.sparse.linalg import spsolve
@@ -39,12 +40,28 @@ from delta.brain.localize import Fix, _Fixes
 NODE_STEP, NODE_TURN = 0.25, math.radians(15)
 TIE_AGE = 5.0                  # seconds: a match to map older than this ties two nodes
 BAND = 0.3                     # metres: scans are matched to map drawn at about their own height
+# Above the furniture one height looks much like another -- walls, and the
+# sides of what stands tall -- so every band from TOP_BAND up can be one map:
+# a flight across the room at 1.8 m is then matched to what the hovers at
+# 1.5 m drew, not to a map of its own three scans old. None: a map a band.
+TOP_BAND = 5
 EVERY = None                   # ties between re-solves of the graph; None: it is never re-solved
 CELL = 0.05                    # the map keeps one point per 5 cm cell, the first that fell in it
+# ... or, with AVERAGE, the mean of the first AVERAGE points that fell in it,
+# and of their wall normals. One lidar point is right to 1-3 cm and its
+# normal, from seven beams, to a few degrees; a scan matched to single points
+# turned by a third of a degree from frame to frame for no reason, where
+# eighty points on true walls would hold it to a twentieth. 0: the first.
+AVERAGE = 0
 
 # ICP: correspondence distances, coarse to fine, and what a good match is.
 SCHEDULE = [0.5] * 4 + [0.3] * 4 + [0.15] * 8
 MIN_INLIERS, MAX_RMS, MAX_JUMP = 0.45, 0.06, 0.5
+# A scan with fewer wall points than this is not matched at all, and a match
+# with fewer of them on the map is not taken. At 60, a drone right beside a
+# wall (30-57 wall points in its scan) went 40 frames on the axle alone
+# while it scraped along that wall, and came out 1.1 m off.
+ENOUGH = 40
 
 # Tracking. The gyro and odometry put a frame within a centimetre or two of
 # where it is, so its scan is matched to the map within TRACK of that (metres,
@@ -78,11 +95,73 @@ MIN_INLIERS, MAX_RMS, MAX_JUMP = 0.45, 0.06, 0.5
 # 23-stop route 33 / 52 cm -> 7.5 / 18 cm; the others 1.4-6.9 -> 1.1-4.7 cm.
 # With this the graph is never re-solved (EVERY, SOLVE_ON_SNAP): its
 # re-solves moved the drone 8-31 cm at once, and more often to the worse.
+#   TURN_GAIN  the share of the match's turn that is taken each frame; the
+#           rest stays with the gyro. A match's heading is right to about a
+#           third of a degree, the gyro's turn over a frame to a twentieth:
+#           taken whole, each new node was drawn with the match's third of
+#           a degree, the next scans matched to it, and along one 9 m drive
+#           into new rooms the heading walked off by 1.8 degrees -- 30 cm at
+#           the far end of the house, for good. None: taken whole.
+#           At 0.2 with ENOUGH at 40, nine recorded drives with three nudges
+#           each: all 0.7-6.7 cm (the old route 2.9; the half-speed turn drive
+#           5.9, from 31) but the one that scrapes along a wall, 56 from 118.
 TRACK = [0.15] * 8
+TURN_GAIN = 0.2
 KERNEL = [0.08, 0.08, 0.06, 0.06, 0.04, 0.04, 0.03, 0.03]
 WEAK = 8
 WIDEN = 0.0
 LOST_AFTER = 10
+
+# Correcting itself from its own map. Tracking only ever looks 15 cm round
+# the pose, so a drift it has picked up -- a heading slipped by two degrees,
+# a metre scraped along a wall the axle did not count -- stays for good, and
+# back in a room mapped before it draws the walls a second time beside the
+# first. So at every new node the scan is also laid on the OLD map (drawn
+# OLD seconds or more before: another visit) at every place within REACH of
+# the pose and every heading within SWING, and scored by how much of it lies
+# on that map (search, below). A correction is believed only when
+#   the best place scores CLEAR[0] or more, and CLEAR[1] more than any place
+#     15 cm or more from it (a corridor scores the same all along: no);
+#   refined, both directions are held by HELD points' worth on the old map;
+#   and RUN nodes in a row say the same, within SAME (metres, radians).
+# Then those nodes are tied to the old ones and the graph re-solved: the
+# path since bends back onto the old map, and the map is redrawn from it.
+# (Cartographer and slam_toolbox accept a loop closure the same way: a
+# search window, a minimum score, a chain of scans.)
+# AUTO_TIES: the ties of before, one whenever most of a tracked scan landed
+# on map older than TIE_AGE -- taken on tracking's word alone.
+RELOCATE = False
+AUTO_TIES = True
+OLD = 60.0
+REACH = 0.5
+SWING = 4                      # degrees
+CLEAR = (0.55, 0.08)
+HELD = 12
+RUN = 3
+SAME = (0.06, math.radians(0.6))
+
+# A real lidar's ring is swept, not taken at once: the LD06 turns ten times
+# a second, so its first beam is a tenth of a second older than its last, and
+# a drone turning 60 degrees a second has turned 6 degrees in between. Laid
+# down as one instant the room is sheared, the match pulls the heading half
+# that turn every frame, and on the bench (bench_drive.py --sweep=1) the
+# position was 12 m out by the end of a route. SWEEP is the share of the
+# time between frames the ring took (beam 0 first, the last beam at the
+# frame's moment); each beam is put back where the gyro and odometry say
+# the drone was when it was cast. 0: the ring was taken at once (the
+# window's lidar still is).
+SWEEP = 0.0
+
+# The ring is only level if what carries the lidar is. Rolling, the lidar is
+# 19 cm off the floor: tipped 2 degrees, the beams on the low side meet the
+# floor 5 m out and come back as an arc of wall that is not there -- and that
+# moves as the drone wobbles. On the bench (--tilt=2) the old route went from
+# 8 to 18 cm. With the tilt the flight controller reports for the lidar's
+# platform (frame.lidar_tilt: pitch, roll in degrees; None if it is not
+# sent), a return from further than FLOOR[1] of the way to where its beam
+# would meet the floor -- the tilt taken FLOOR[0] degrees worse than
+# reported, the IMU's own error -- is left out. None: every return is kept.
+FLOOR = None
 
 # The gyro drifts about 0.002 degrees a frame; a match that turns the heading
 # by more than this in one frame is wrong, however well it fits (live runs
@@ -136,14 +215,15 @@ def _inverse(a):
     return np.array([-(c * a[0] + s * a[1]), s * a[0] - c * a[1], -a[2]])
 
 
-def scan_lines(ranges, bearings):
+def scan_lines(ranges, bearings, points=None):
     """The scan's points that lie on a straight wall, in the body frame
     (forward, left), and each one's wall normal. A beam counts when it and
     its three neighbours either side all came back and lie on a line no
-    longer than 80 cm: corners and clutter are left out."""
+    longer than 80 cm: corners and clutter are left out. points: where
+    each beam ended, if not simply along its bearing (a swept ring)."""
     r = np.where(np.isfinite(ranges), ranges, 0.0)
     ok = np.isfinite(ranges) & (ranges > 0.15) & (ranges < 10.0)
-    p = np.stack([r * np.cos(bearings), r * np.sin(bearings)], axis=1)
+    p = np.stack([r * np.cos(bearings), r * np.sin(bearings)], axis=1) if points is None else points
     n = len(r)
     win = (np.arange(n)[:, None] + np.arange(-3, 4)[None, :]) % n
     good = ok[win].all(axis=1)
@@ -168,7 +248,7 @@ def icp(pose, src, tree, mp, mn, schedule=None, hold_heading=False, kernel=None,
         w = src @ _rot(th).T + (x, y)
         dist, idx = tree.query(w, distance_upper_bound=maxd)
         k = np.isfinite(dist)
-        if k.sum() < 60:
+        if k.sum() < ENOUGH:
             return pose, 0.0, 1.0, np.zeros(0, int)
         q, nr, ps = mp[idx[k]], mn[idx[k]], src[k]
         r = np.sum((w[k] - q) * nr, axis=1)
@@ -199,10 +279,43 @@ def icp(pose, src, tree, mp, mn, schedule=None, hold_heading=False, kernel=None,
         th = th if hold_heading else th + d[2]
     if kernel is not None:
         on = np.abs(r) < 0.05
-        rms = float(np.sqrt(np.mean(r[on] ** 2))) if on.sum() >= 60 else 1.0
+        rms = float(np.sqrt(np.mean(r[on] ** 2))) if on.sum() >= ENOUGH else 1.0
         return np.array([x, y, th]), on.sum() / len(src), rms, idx[k][on]
     rms = float(np.sqrt(np.mean(np.minimum(r ** 2, 0.15 ** 2))))
     return np.array([x, y, th]), k.sum() / len(src), rms, idx[k]
+
+
+def search(pose, pts, mp, reach, swing, cell=CELL, sigma=0.05):
+    """Where round `pose` the scan `pts` (body frame) best lies on the map
+    points `mp`: every place within `reach` metres, a cell apart, at every
+    heading within `swing` degrees, a degree apart -- each scored by the
+    share of the scan on the map (1 on a map point, falling off over
+    `sigma`). Returns the best pose, its score, and the best score of any
+    place 15 cm or more from it."""
+    far = float(np.max(np.linalg.norm(pts, axis=1))) + reach + 4 * cell
+    lo = pose[:2] - far
+    n = int(math.ceil(2 * far / cell)) + 1
+    ij = np.floor((mp - lo) / cell).astype(int)
+    ok = np.all((ij >= 0) & (ij < n), axis=1)
+    empty = np.ones((n, n), np.uint8)
+    empty[ij[ok, 1], ij[ok, 0]] = 0
+    sigmas = np.minimum(cv2.distanceTransform(empty, cv2.DIST_L2, 3) * (cell / sigma), 8.0)
+    like = np.exp(-0.5 * sigmas ** 2).astype(np.float32)
+
+    h = int(round(reach / cell))
+    turns = np.radians(np.arange(-swing, swing + 1))
+    S = np.zeros((len(turns), 2 * h + 1, 2 * h + 1), np.float32)
+    for a, t in enumerate(turns):
+        w = pts @ _rot(pose[2] + t).T + pose[:2]
+        for x, y in np.floor((w - lo) / cell).astype(int):
+            S[a] += like[y - h:y + h + 1, x - h:x + h + 1]
+    S /= len(pts)
+
+    a, y, x = np.unravel_index(int(np.argmax(S)), S.shape)
+    yy, xx = np.ogrid[:2 * h + 1, :2 * h + 1]
+    away = (yy - y) ** 2 + (xx - x) ** 2 >= 3 ** 2
+    best = np.array([pose[0] + (x - h) * cell, pose[1] + (y - h) * cell, pose[2] + turns[a]])
+    return best, float(S[a, y, x]), float(S[:, away].max())
 
 
 class Graph:
@@ -289,6 +402,7 @@ class BandMap:
         self.chunks = []                # (points, normals, node ids), in the order drawn
         self.keys, self.tree = set(), None
         self.pts = self.nrm = self.node = None
+        self.where, self.count = {}, np.zeros(0)       # AVERAGE: a cell's row, and its sightings
 
     @staticmethod
     def _keys(P):
@@ -303,6 +417,19 @@ class BandMap:
         P = np.concatenate([p for p, _, _ in parts])
         N = np.concatenate([n for _, n, _ in parts])
         ids = np.concatenate([np.full(len(p), j) for p, _, j in parts])
+        if AVERAGE:
+            keys, first, cell, seen = np.unique(cls._keys(P), return_index=True, return_inverse=True,
+                                                return_counts=True)
+            mean = np.stack([np.bincount(cell, P[:, 0]), np.bincount(cell, P[:, 1])], axis=1) / seen[:, None]
+            same = np.where((np.sum(N * N[first][cell], axis=1) < 0)[:, None], -N, N)
+            normal = np.stack([np.bincount(cell, same[:, 0]), np.bincount(cell, same[:, 1])], axis=1)
+            normal /= np.maximum(np.linalg.norm(normal, axis=1, keepdims=True), 1e-9)
+            order = np.argsort(first)
+            bm.chunks = [(mean[order], normal[order], ids[first][order])]
+            bm.where = {k: i for i, k in enumerate(keys[order].tolist())}
+            bm.count = np.minimum(seen[order], AVERAGE).astype(float)
+            bm.keys = set(keys.tolist())
+            return bm
         keys, first = np.unique(cls._keys(P), return_index=True)
         first.sort()
         bm.chunks = [(P[first], N[first], ids[first])]
@@ -311,12 +438,45 @@ class BandMap:
 
     def add(self, P, N, node):
         keys, first = np.unique(self._keys(P), return_index=True)
+        if AVERAGE:
+            return self._add_to_means(P[first], N[first], keys, node)
         new = np.array([k not in self.keys for k in keys.tolist()], bool)
         if new.any():
             keep = first[new]
             self.keys.update(keys[new].tolist())
             self.chunks.append((P[keep], N[keep], np.full(len(keep), node)))
             self.tree = None
+
+    def _add_to_means(self, P, N, keys, node):
+        """Each point into its cell's mean (up to AVERAGE of them); a cell
+        seen for the first time is `node`'s."""
+        self.arrays() if len(self.chunks) > 1 else None
+        pts, nrm, ids = self.chunks[0] if self.chunks else (np.zeros((0, 2)), np.zeros((0, 2)), np.zeros(0, int))
+        rows = np.array([self.where.get(k, -1) for k in keys.tolist()])
+        known = rows >= 0
+
+        if known.any():
+            r = rows[known]
+            more = self.count[r] < AVERAGE
+            r, p, n = r[more], P[known][more], N[known][more]
+            c = self.count[r]
+            n = np.where((np.sum(n * nrm[r], axis=1) < 0)[:, None], -n, n)
+            pts[r] += (p - pts[r]) / (c + 1.0)[:, None]
+            turned = nrm[r] * c[:, None] + n
+            nrm[r] = turned / np.maximum(np.linalg.norm(turned, axis=1, keepdims=True), 1e-9)
+            self.count[r] = c + 1.0
+
+        if (~known).any():
+            fresh = keys[~known].tolist()
+            self.where.update({k: len(pts) + i for i, k in enumerate(fresh)})
+            self.keys.update(fresh)
+            pts = np.concatenate([pts, P[~known]])
+            nrm = np.concatenate([nrm, N[~known]])
+            ids = np.concatenate([ids, np.full(len(fresh), node)])
+            self.count = np.concatenate([self.count, np.ones(len(fresh))])
+
+        self.chunks = [(pts, nrm, ids)]
+        self.tree = None
 
     def __len__(self):
         return sum(len(c[0]) for c in self.chunks)
@@ -354,10 +514,12 @@ class LidarLocalizer:
         self._last = None                  # (yaw reading, odometer, stamp) of the last frame
         self._pending = 0
         self._failed = 0                   # frames running whose match was not taken
+        self._run = []                     # nodes in a row the old map corrected alike
         self._ties_waiting = []            # edge indexes of the ties since the last re-solve
         self.node_poses = {}
         self.fixes = _Fixes()
-        self.stats = {"source": "lidar", "nodes": 0, "ties": 0, "solves": 0, "matched": 0, "frames": 0, "ms": 0.0}
+        self.stats = {"source": "lidar", "nodes": 0, "ties": 0, "solves": 0, "matched": 0, "frames": 0, "ms": 0.0,
+                      "closures": 0}
         self._lock = threading.Lock()
 
     # -----------------------------------------------------------------
@@ -403,10 +565,12 @@ class LidarLocalizer:
         # How far the drone moved since the last frame, by its own count:
         # the gyro's turn, and the axle encoder's distance (rolling) or the
         # optical flow's speed (flying).
+        moved = None
         if self._last is not None:
             last_yaw, last_odometer, last_stamp = self._last
             turn = float(_wrap(yaw - last_yaw)) if yaw is not None and last_yaw is not None else 0.0
             step = np.zeros(2)
+            moved = (turn, step)
             if frame.odometer is not None and last_odometer is not None:
                 step[0] = frame.odometer - last_odometer
             elif frame.flow is not None:
@@ -423,7 +587,22 @@ class LidarLocalizer:
         if frame.lidar is None:
             return 0, 0
 
-        pts, nrm = scan_lines(np.asarray(frame.lidar, float), self.bearings)
+        ring, swept = np.asarray(frame.lidar, float), None
+        tilt = getattr(frame, "lidar_tilt", None)
+        if FLOOR is not None and tilt is not None:
+            height = float(frame.altitude or 0.0) + self.ground_lens + self.above
+            pitch, roll = math.radians(tilt[0]), math.radians(tilt[1])
+            down = -(math.sin(pitch) * np.cos(self.bearings) + math.sin(roll) * np.sin(self.bearings))
+            floor = height / np.maximum(down + math.sin(math.radians(FLOOR[0])), 1e-6)
+            ring = np.where(ring > FLOOR[1] * floor, np.nan, ring)
+        if SWEEP and moved is not None:
+            # Each beam back where the drone was when it was cast.
+            turn, step = moved
+            back = (1.0 - (np.arange(len(ring)) + 1.0) / len(ring)) * SWEEP
+            r = np.where(np.isfinite(ring), ring, 0.0)
+            at = self.bearings - turn * back
+            swept = np.stack([r * np.cos(at), r * np.sin(at)], axis=1) - back[:, None] * (_rot(-turn / 2.0) @ step)
+        pts, nrm = scan_lines(ring, self.bearings, swept)
         band = self._band(frame)
         bm = self.maps.get(band)
         hit_nodes, inliers = None, 0
@@ -431,7 +610,7 @@ class LidarLocalizer:
         note = {"frame": frame.id, "t": round(frame.stamp, 2), "band": band, "lines": len(pts),
                 "alt": round(float(frame.altitude or 0.0), 3)}
 
-        if bm is not None and len(bm) >= 300 and len(pts) >= 60:
+        if bm is not None and len(bm) >= 300 and len(pts) >= ENOUGH:
             how = {}
             if TRACK is not None and self._failed < LOST_AFTER:
                 wider = 1.0 + WIDEN * self._failed
@@ -443,7 +622,12 @@ class LidarLocalizer:
             jump, turn = math.hypot(*(new[:2] - self.pose[:2])), new[2] - self.pose[2]
             note.update(share=round(float(share), 2), rms=round(rms, 3), jump=round(jump, 3),
                         turn_deg=round(math.degrees(turn), 2))
-            if abs(turn) >= MAX_TURN:
+            if TURN_GAIN is not None and how:
+                start = self.pose.copy()
+                start[2] += TURN_GAIN * max(-MAX_TURN, min(MAX_TURN, turn))
+                new, share, rms, hit = icp(start, pts, *bm.arrays(), hold_heading=True, **how)
+                jump, turn = math.hypot(*(new[:2] - self.pose[:2])), new[2] - self.pose[2]
+            elif abs(turn) >= MAX_TURN:
                 new, share, rms, hit = icp(self.pose, pts, *bm.arrays(), hold_heading=True, **how)
                 jump, turn = math.hypot(*(new[:2] - self.pose[:2])), 0.0
                 note["held_heading"] = True
@@ -484,7 +668,7 @@ class LidarLocalizer:
 
         # A tie, when most of the scan landed on map drawn TIE_AGE before.
         tied = 0
-        if hit_nodes is not None and len(hit_nodes):
+        if AUTO_TIES and hit_nodes is not None and len(hit_nodes):
             old = hit_nodes[np.asarray(g.stamps)[hit_nodes] < frame.stamp - TIE_AGE]
             if len(old) > 0.5 * len(hit_nodes):
                 j = int(np.bincount(old).argmax())
@@ -502,13 +686,83 @@ class LidarLocalizer:
         else:
             self.maps.setdefault(band, BandMap()).add(*g.drawn(new_k), new_k)
 
+        closed = None
+        if RELOCATE and not solved:
+            closed = self._relocate(new_k, pts, nrm, band, frame.stamp)
+
         if self._log is not None:
             self._log.write(json.dumps({"frame": frame.id, "node": new_k, "step": "matched" if not snap and hit_nodes
                                         is not None else "gyro+odometry", "tie": tied, "snap": snap,
-                                        "solved": solved and not undone, "undone": undone,
+                                        "solved": solved and not undone, "undone": undone, "old map": closed,
                                         "pose": [round(float(v), 3) for v in self.pose]}) + "\n")
 
         return inliers, tied
+
+    def _relocate(self, k, pts, nrm, band, stamp):
+        """Lay node `k`'s scan on the old map round the pose (RELOCATE,
+        above); with RUN nodes in a row agreeing, tie them to the old nodes
+        and re-solve. Returns a note for the log, or None if there was too
+        little old map here to say."""
+        g = self.graph
+        bm = self.maps.get(band)
+
+        if bm is None or len(pts) < 60:
+            self._run = []
+            return None
+
+        _, mp, mn = bm.arrays()
+        old = (np.asarray(g.stamps)[bm.node] < stamp - OLD) & (np.linalg.norm(mp - self.pose[:2], axis=1) < 9.0)
+
+        if old.sum() < 200:
+            self._run = []
+            return None
+
+        mp, mn, nodes = mp[old], mn[old], bm.node[old]
+        best, score, next_best = search(self.pose, pts, mp, REACH, SWING)
+        note = {"score": round(score, 2), "next": round(next_best, 2)}
+
+        if score < CLEAR[0] or score - next_best < CLEAR[1]:
+            self._run = []
+            return note
+
+        fine, share, _, hit = icp(best, pts, cKDTree(mp), mp, mn, schedule=[0.10] * 6,
+                                  kernel=[0.05, 0.05, 0.04, 0.04, 0.03, 0.03], weak=WEAK)
+        held = float(np.linalg.eigvalsh(mn[hit].T @ mn[hit])[0]) if len(hit) else 0.0
+        note.update(share=round(float(share), 2), held=round(held, 1))
+
+        if share < CLEAR[0] or held < HELD:
+            self._run = []
+            return note
+
+        off = np.array([fine[0] - self.pose[0], fine[1] - self.pose[1], float(_wrap(fine[2] - self.pose[2]))])
+        note["off"] = [round(float(off[0]), 3), round(float(off[1]), 3), round(math.degrees(off[2]), 2)]
+        self._run = (self._run + [(k, fine, off, int(np.bincount(nodes[hit]).argmax()))])[-RUN:]
+
+        if len(self._run) < RUN:
+            return note
+
+        offs = np.array([r[2] for r in self._run])
+        mean = offs.mean(axis=0)
+
+        if np.abs(offs[:, :2] - mean[:2]).max() > SAME[0] or np.abs(offs[:, 2] - mean[2]).max() > SAME[1]:
+            return note
+
+        if math.hypot(mean[0], mean[1]) < 0.03 and abs(mean[2]) < math.radians(0.3):
+            note["agrees"] = True                      # it is where the old map says: nothing to mend
+            return note
+
+        for kk, pose, _, j in self._run:
+            g.edges.append((j, kk, _compose(_inverse(g.X[j]), pose), SIGMA["tie"][0],
+                            math.radians(SIGMA["tie"][1]), True))
+            self._ties_waiting.append(len(g.edges) - 1)
+
+        self._pending += len(self._run)
+        self.stats["ties"] += len(self._run)
+        self.stats["closures"] += 1
+        self._run = []
+        self._solve(k, pts, nrm, band, stamp)
+        note["mended"] = True
+        return note
 
     def _solve(self, k, pts, nrm, band, stamp):
         """Re-solve the graph with the ties waiting, and redraw the map.
@@ -570,7 +824,8 @@ class LidarLocalizer:
 
     def _band(self, frame):
         lidar_height = float(frame.altitude or 0.0) + self.ground_lens + self.above
-        return int(round(lidar_height / BAND))
+        band = int(round(lidar_height / BAND))
+        return band if TOP_BAND is None else min(band, TOP_BAND)
 
     def _add_node(self, pts, nrm, band, stamp):
         k = self.graph.add(self.pose.copy(), pts, nrm, band, stamp, self.seed.copy())
