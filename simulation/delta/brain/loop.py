@@ -451,7 +451,7 @@ class Brain:
             # also hears walls beside the drone. The ultrasonic one on the
             # ground, under the laser's 20 cm minimum.
             reading = frame.range_laser if frame.range_laser is not None else frame.range_down
-            self.altitude = self.height.update(reading, frame.stamp, frame.climb_rate)
+            self.altitude = self.height.update(reading, frame.stamp, frame.climb_rate, landed=bool(frame.landed))
 
         frame.altitude = self.altitude
         self.altitude_frame = frame.id
@@ -480,11 +480,18 @@ class Brain:
             home, _ = self._body(fix.pose)
 
             with self.lock:
-                self.explorer = explore_module.Explorer(self.settings.explore, tuple(home))
-                # Look round where it is first: the route tells the drone to turn.
-                self.route = Route(points=[tuple(home)], target=tuple(home), label="looking round", look=True)
+                # A radius makes it a nearby check from a stop on a route: only
+                # what is unsure within it, then back to the stop.
+                radius = fields.get("radius")
+                look_first = bool(fields.get("look_first", True))
+                self.explorer = explore_module.Explorer(self.settings.explore, tuple(home), radius=radius,
+                                                        look_first=look_first)
 
-            self.status("Exploring: looking round first.")
+                # Look round where it is first: the route tells the drone to turn.
+                if look_first:
+                    self.route = Route(points=[tuple(home)], target=tuple(home), label="looking round", look=True)
+
+            self.status("Exploring: looking round first." if look_first else f"Checking nearby ({radius:g} m).")
         elif name == "stop":
             with self.lock:
                 self.explorer = None

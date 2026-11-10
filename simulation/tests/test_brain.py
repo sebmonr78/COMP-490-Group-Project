@@ -236,10 +236,10 @@ def every_setting_the_code_reads_exists():
 # What the drone's own hardware measures, and so all a frame may carry
 # besides oracle fields: the clock, the IMU, the cage's axle encoder, the
 # down-facing rangefinders, the flight controller's vertical speed and gyro
-# heading, and the optical flow sensor. The cameras' pictures and the
-# lidar's ring travel as arrays.
+# heading and whether it has landed, and the optical flow sensor. The
+# cameras' pictures and the lidar's ring travel as arrays.
 SENSOR_FIELDS = {"id", "stamp", "imu_yaw", "imu_pitch", "imu_roll", "odometer", "range_down", "climb_rate",
-                 "gyro_yaw", "flow", "range_laser"}
+                 "gyro_yaw", "flow", "range_laser", "landed"}
 
 
 def the_sim_sends_only_what_sensors_measure():
@@ -571,6 +571,48 @@ def exploring_goes_to_look_where_the_map_is_not_sure():
     assert math.dist(route["points"][-1], (0.0, 0.0)) < 0.5, "the route home does not end at home"
 
     return f"to the door ({end[0]:+.1f}, {end[1]:+.1f}), then home: {said[0][:60]}"
+
+
+def a_nearby_check_stays_near_and_comes_back():
+    """At a stop on a route, the brain looks at what its map is unsure of
+    close by -- and only close by. The same room A with its door onto unseen
+    room B, 2 m from the stop: within 3 m it goes to the door, within 1 m it
+    has nothing to check and stays; neither starts by turning round (the
+    stop has just looked round)."""
+    from delta.brain import explore, navmap
+
+    settings = brain_config.load()
+    grid = occupancy.OccupancyGrid(settings.occupancy, (0.0, 0.0))
+
+    def area(x0, y0, x1, y1, value):
+        (c0, r0), (c1, r1) = np.round(grid.to_cells([[x0, y0], [x1, y1]])).astype(int)
+        grid.logodds[r0:r1, c0:c1] = value
+
+    area(-2.0, -2.0, 2.0, 2.0, -2.0)
+    for wall in ((-2.1, 2.0, 2.1, 2.1), (-2.1, -2.1, 2.1, -2.0), (-2.1, -2.1, -2.0, 2.1),
+                 (2.0, -2.1, 2.1, -0.5), (2.0, 0.5, 2.1, 2.1)):
+        area(*wall, 3.0)
+    area(2.0, -0.5, 2.1, 0.5, -2.0)
+
+    def first_move(radius):
+        explorer = explore.Explorer(settings.explore, (0.0, 0.0), radius=radius, look_first=False)
+
+        def nav(strict=True):
+            return navmap.build(grid, settings.navigation, wearer_xy=(0.0, 0.0),
+                                wearer_radius=float(settings.drone.radius), allow_unknown=not strict)
+
+        said, route = explorer.step(grid.classes(), grid.origin, grid.resolution, nav, (0.0, 0.0), 0.0, 0.0)
+        return explorer.phase, route, said
+
+    phase, route, said = first_move(3.0)
+    assert phase == "go" and route is not None and not route["look"], f"within 3 m it did not go: {phase}, {said}"
+    assert math.dist(route["points"][-1], (2.05, 0.0)) < 1.0, f"it went to {route['points'][-1]}, not the door"
+
+    phase, route, said = first_move(1.0)
+    assert phase == "home", f"within 1 m there is nothing to check, yet: {phase}, {said}"
+    assert math.dist(route["points"][-1], (0.0, 0.0)) < 0.5, "it did not stay at the stop"
+
+    return "within 3 m: to the door 2 m away; within 1 m: stays at the stop"
 
 
 def a_loop_closure_redraws_the_map():
@@ -1047,6 +1089,7 @@ TESTS = [
     a_box_taken_away_is_marked_gone_through_noisy_depth,
     a_box_taken_away_during_a_map_correction_is_still_marked_gone,
     exploring_goes_to_look_where_the_map_is_not_sure,
+    a_nearby_check_stays_near_and_comes_back,
     a_loop_closure_redraws_the_map,
     a_redrawn_map_keeps_the_evidence_it_had,
     the_replica_puts_a_red_wall_where_it_is,

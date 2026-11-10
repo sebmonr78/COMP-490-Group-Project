@@ -61,6 +61,8 @@ class Explorer:
 
     settings: object
     home: tuple
+    radius: float = None            # only patches this near home: a nearby check from a stop on a route
+    look_first: bool = True         # round once where it starts (a stop on a route has just done so)
     phase: str = "look"             # look, go, home, done
     target: tuple = None            # where the route ends
     patch: tuple = None             # the unsure place it goes to look at
@@ -76,7 +78,10 @@ class Explorer:
     places: int = 0
 
     def __post_init__(self):
-        self.rounds.append(tuple(self.home))        # it starts by looking round
+        self.rounds.append(tuple(self.home))        # it starts by looking round (or just has)
+
+        if not self.look_first:
+            self.turned = math.inf
 
     def step(self, classes, origin, resolution, nav, here, yaw, now):
         """(things to say, new route or None). `nav(strict=True)` makes the
@@ -166,6 +171,10 @@ class Explorer:
         todo = sorted((p for p in patches if all(math.dist(p.xy, q) > near for q in recent)),
                       key=lambda p: math.dist(p.xy, here))
 
+        # A nearby check: nothing further than the radius from where it began.
+        if self.radius is not None:
+            todo = [p for p in todo if math.dist(p.xy, self.home) <= self.radius]
+
         # The nearest few planned, the best of them taken: size over route
         # length (plus 2 m, so a scrap next door does not beat a doorway a
         # little further on), a half-turn to start it counted as 2 m more --
@@ -176,6 +185,9 @@ class Explorer:
         for patch in todo[:int(s.candidates)]:
             points = planner.plan(navigation, here, patch.xy, near=(0.0, float(s.reach))) \
                 if navigation is not None else None
+
+            if points and self.radius is not None and planner.length(points) > 2.0 * self.radius:
+                continue                                    # near as the crow flies, a long way round
 
             if points:
                 first = points[1] if len(points) > 1 else patch.xy
@@ -201,8 +213,9 @@ class Explorer:
                 points = planner.plan(navigation, here, self.home, near=(0.0, 0.3))
         self.phase, self.target = "home", tuple(points[-1]) if points else tuple(self.home)
         self.best, self.best_at = math.dist(here, self.target), now
-        return [self._summary("Explored: nothing I can reach is left unsure. Going home.")], \
-            planner_route(points or [here], self.home, "home")
+        first = "Explored: nothing I can reach is left unsure. Going home." if self.radius is None else \
+            f"Checked nearby ({self.radius:g} m): nothing I can reach is left unsure. Going back."
+        return [self._summary(first)], planner_route(points or [here], self.home, "home")
 
     def _unsure_near(self, classes, origin, resolution, xy):
         """Any unsure cell within reach of a spot still?"""

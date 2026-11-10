@@ -26,6 +26,8 @@ class Script:
                                             until the glasses say "arrived"
         {"explore": 900}                    the brain explores (E), up to 900 s,
                                             until it says it is back home
+        {"check_nearby": 3.0, "timeout": 60}   the brain goes to look at what its map
+                                            is unsure of within 3 m, then comes back
         {"wait_for": "ready", "timeout": 300}   until the brain is ready
         {"screenshot": "name"}
         {"score": "name"}                   score the live map (outputs/eval/)
@@ -153,6 +155,10 @@ class Script:
         elif "explore" in step:
             app.exploring = app.autopilot = True
             app.command("explore", "Explore: go and look where the map is not sure.")
+        elif "check_nearby" in step:
+            app.exploring = app.autopilot = True
+            app.command("explore", "Check nearby: look at what the map is unsure of close by.",
+                        radius=float(step["check_nearby"]), look_first=False)
         elif "turn" in step:
             self._target = math.radians(float(step["turn"]))
             self._turn_speed = math.radians(float(step.get("speed", math.degrees(TURN_SPEED))))
@@ -272,9 +278,11 @@ class Script:
                           f"({'reached' if off < 0.8 else 'NOT reached'}; routes stop ~0.5 m short)",
                           flush=True)
 
-        elif "explore" in step:
+        elif "explore" in step or "check_nearby" in step:
             # Done when the brain is home: the window turns exploring off.
-            if not app.exploring or self._elapsed >= float(step["explore"]):
+            limit = float(step["explore"]) if "explore" in step else float(step.get("timeout", 60.0))
+
+            if not app.exploring or self._elapsed >= limit:
                 if app.exploring:
                     app.command("stop", "Script: out of time exploring.")
                 app.exploring = app.autopilot = False

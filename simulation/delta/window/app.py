@@ -1088,6 +1088,9 @@ class DroneApp(Examiner):
                 # The flight controller's gyro, summed into a heading: much
                 # steadier than the baseboard IMU's.
                 "gyro_yaw": self.gyro.read(self.world.heading, self.clock),
+                # The flight controller knows when it is resting on something
+                # (its land detector): not a position, a state of its own.
+                "landed": not self.world.flying,
             }
 
             # The optical flow sensor: the drone's speed over the ground,

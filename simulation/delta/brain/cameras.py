@@ -54,6 +54,10 @@ class StereoFrame:
     # against 0.1). None if it was not sent.
     gyro_yaw: Optional[float] = None
 
+    # The flight controller's own word that the drone is resting on what is
+    # under it (PX4's land detector). None if it was not sent.
+    landed: Optional[bool] = None
+
     # The optical flow sensor: the drone's speed over the ground, [forward,
     # left] m/s. Only flying, and not every frame: None when it saw nothing.
     flow: Optional[tuple] = None
@@ -104,6 +108,7 @@ def from_message(message):
         range_laser=fields.get("range_laser"),
         climb_rate=fields.get("climb_rate"),
         gyro_yaw=fields.get("gyro_yaw"),
+        landed=fields.get("landed"),
         flow=fields.get("flow"),
         lidar=arrays.get("lidar"),
         true_pose=true_pose,

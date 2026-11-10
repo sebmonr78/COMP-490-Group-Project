@@ -32,7 +32,7 @@ EVERY = 3              # every third frame: ~3 a second at 9 frames a second
 # What a frame may carry that a sensor measured (tests/test_brain.py's
 # SENSOR_FIELDS): nothing oracle goes into inputs.jsonl.
 SENSORS = ("stamp", "imu_yaw", "imu_pitch", "imu_roll", "gyro_yaw", "odometer", "flow", "range_down",
-           "range_laser", "climb_rate")
+           "range_laser", "climb_rate", "landed")
 
 
 class Recorder:
