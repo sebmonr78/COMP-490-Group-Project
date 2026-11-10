@@ -16,11 +16,23 @@
   ],
 
   "hardware": {
-    "baseboard": "Luxonis OAK-FFC-4P",
-    "camera_module": "OAK-FFC-AR0234-M12",
-    "sensor": "AR0234, colour global shutter, 1920x1200, M12 mount",
-    "lens": "PENDING -- M12, target ~120 HFOV, not the stock lens",
-    "gimbal": "PENDING -- 2-axis, holds the pair level as the shell rolls"
+    "_comment": [
+      "DELTA's parts list (~/delta-video/calc.py; physical-drone/config/body.json).",
+      "This file was ported from the glasses, whose cameras were a Luxonis",
+      "OAK-FFC-4P with AR0234 modules: DELTA has neither. The numbers below",
+      "under capture and process are STILL the glasses' (1920x1200, 960x600)",
+      "and are to be switched to the OV9281's, with a before/after test --",
+      "see sim_matches_parts_list."
+    ],
+    "stereo": "2x OV9281 (mono, global shutter, 1280x800) + sync board, Pi camera port 1",
+    "colour": "OV9782 colour camera (global shutter, 1280x800), Pi camera port 2",
+    "computer": "Raspberry Pi 5; heading and tilt from the Pixhawk 6C Mini's IMU",
+    "lidar": "LDROBOT LD06",
+    "close_range": "4x VL53L8CX ToF ring (front, back, left, right)",
+    "lens": "PENDING -- M12, target ~120 HFOV",
+    "camera_tilt": "NOT IN THE PARTS LIST -- the sim's cameras tilt up and down; a tilt servo is a hardware decision to make",
+    "cage": "45 cm ball in the parts list; the sim's drone is a 30 cm sphere",
+    "sim_matches_parts_list": false
   },
 
   "capture": {
