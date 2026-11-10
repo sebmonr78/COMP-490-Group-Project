@@ -268,6 +268,18 @@ NEW, GONE = 1, 2
 # How many times a redrawn scan's hits count, at most (Scan.repeats).
 HIT_REPEATS = 2
 
+# The lidar's free floor in the SOLID layer only fills in: it is not taken off
+# a cell that holds something. The lidar sees its own 19 cm slice ten times a
+# second all round, the cameras a table's top for a second as they pass; one
+# against the other the lidar won, and on the old route 33 m2 of the insides
+# of tables, beds and cars were free in the floor plan (the cameras had drawn
+# them). False: as it was -- every miss counts, whatever the cell holds.
+LIDAR_FILLS_SOLID = True
+# The same for the rolling layer (what the ball would meet): 7 m2 less floor
+# called free under cars and beds on the old route, for 1.7 m2 more of the
+# floor a ball can use called occupied.
+LIDAR_FILLS_ROLLING = True
+
 
 class Changes:
     """What came and went in the map -- and what was only passing through.
@@ -490,7 +502,8 @@ class OccupancyGrid:
             seen = free.astype(bool)
 
             window = self.logodds[r0:r1, c0:c1]
-            window[seen] += self.miss * scan.free_weight * times
+            clear = seen & (window <= 0.0) if LIDAR_FILLS_ROLLING and scan.free_weight < 1.0 else seen
+            window[clear] += self.miss * scan.free_weight * times
             np.clip(window, *self.limits, out=window)
 
             # Floor seen here: no wall stands on it.
@@ -501,7 +514,7 @@ class OccupancyGrid:
         # The solid layer's own free floor: nothing at any height on it.
         if scan.solid_free is not None and len(scan.solid_free) >= 3:
             self._add_free(self.solid, np.round(self.to_cells(to_world(scan.solid_free))).astype(np.int32),
-                           scan.free_weight * times)
+                           scan.free_weight * times, only_fill=LIDAR_FILLS_SOLID and scan.free_weight < 1.0)
 
         # Hits after free, so a wall on the edge of the free area stays a wall.
         # A redrawn scan's hits count at most HIT_REPEATS times: they are one
@@ -516,9 +529,10 @@ class OccupancyGrid:
         if scan.walls is not None:
             self._add_hits(self.walls, scan.walls, to_world, self.wall_hit * hit_times, self.wall_limits[1])
 
-    def _add_free(self, layer, polygon, weight=1.0):
+    def _add_free(self, layer, polygon, weight=1.0, only_fill=False):
         """One miss (times `weight`) for every cell inside a polygon of
-        cells, drawn in a window around it only."""
+        cells, drawn in a window around it only. `only_fill`: not for a cell
+        that holds something (its evidence above zero)."""
         rows, cols = layer.shape
         c0, r0 = np.clip(polygon.min(axis=0) - 1, 0, [cols, rows])
         c1, r1 = np.clip(polygon.max(axis=0) + 2, 0, [cols, rows])
@@ -530,7 +544,8 @@ class OccupancyGrid:
         cv2.fillPoly(free, [polygon - np.array([c0, r0])], 1)
 
         window = layer[r0:r1, c0:c1]
-        window[free.astype(bool)] += self.miss * weight
+        seen = free.astype(bool) & (window <= 0.0) if only_fill else free.astype(bool)
+        window[seen] += self.miss * weight
         np.clip(window, *self.limits, out=window)
 
     def _add_hits(self, layer, points, to_world, hit, ceiling):
