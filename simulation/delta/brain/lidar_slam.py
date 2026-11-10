@@ -53,8 +53,27 @@ MIN_INLIERS, MAX_RMS, MAX_JUMP = 0.45, 0.06, 0.5
 MAX_TURN = math.radians(0.5)
 
 # A step from the matcher is trusted when it is within this of the gyro and
-# odometry's: metres, metres per metre moved, degrees.
+# odometry's: metres, metres per metre moved, degrees -- plus AGREE_PER_DEGREE
+# degrees for every degree the step turned.
 AGREE = (0.015, 0.02, 0.25)
+AGREE_PER_DEGREE = 0.0
+
+# A step that fell back on the gyro and odometry (they and the matcher
+# disagreed) also re-solves the graph at once, when ties are waiting.
+SOLVE_ON_SNAP = True
+
+# Keep a re-solve only if the scan of the moment fits what was mapped here
+# more than TIE_AGE before at least about as well after it as before: one
+# that moved the drone off the map it had seen is undone, and the ties that
+# asked for it dropped.
+CHECK_SOLVES = False
+CHECK = (0.10, 0.10)           # metres: a scan point fits within this; share it may lose
+# How the fit is judged: "share" (CHECK above), or "pull": matched again to
+# the old map from the re-solved pose, how far the match moves it -- undone
+# if over CHECK_PULL more than before. A slide along a wall keeps every
+# point on its wall; only the match sees it.
+CHECK_MODE = "share"
+CHECK_PULL = 0.05
 
 # Edge sigmas: (m, m per m moved, deg, deg per m moved); ties (m, deg).
 SIGMA = {"matched": (0.012, 0.01, 0.15, 0.3), "dead": (0.012, 0.02, 0.1, 0.3), "tie": (0.015, 0.2)}
@@ -275,6 +294,7 @@ class LidarLocalizer:
         self.seed = np.zeros(3)            # the same from the gyro and odometry alone
         self._last = None                  # (yaw reading, odometer, stamp) of the last frame
         self._pending = 0
+        self._ties_waiting = []            # edge indexes of the ties since the last re-solve
         self.node_poses = {}
         self.fixes = _Fixes()
         self.stats = {"source": "lidar", "nodes": 0, "ties": 0, "solves": 0, "matched": 0, "frames": 0, "ms": 0.0}
@@ -384,7 +404,8 @@ class LidarLocalizer:
         z_dr = _compose(_inverse(g.seeds[k]), self.seed)
         d = math.hypot(z_dr[0], z_dr[1])
         if hit_nodes is not None and math.hypot(*(z_fe[:2] - z_dr[:2])) < AGREE[0] + AGREE[1] * d \
-                and abs(float(_wrap(z_fe[2] - z_dr[2]))) < math.radians(AGREE[2]):
+                and abs(float(_wrap(z_fe[2] - z_dr[2]))) < math.radians(
+                    AGREE[2] + AGREE_PER_DEGREE * abs(math.degrees(float(_wrap(z_dr[2]))))):
             a0, a1, b0, b1 = SIGMA["matched"]
             g.edges.append((k, new_k, z_fe, a0 + a1 * d, math.radians(b0 + b1 * d), False))
         else:
@@ -400,29 +421,79 @@ class LidarLocalizer:
                 j = int(np.bincount(old).argmax())
                 g.edges.append((j, new_k, _compose(_inverse(g.X[j]), self.pose),
                                 SIGMA["tie"][0], math.radians(SIGMA["tie"][1]), True))
+                self._ties_waiting.append(len(g.edges) - 1)
                 self._pending += 1
                 self.stats["ties"] += 1
                 tied = 1
 
-        if self._pending and (snap or self._pending >= EVERY):
-            g.optimise()
-            self.pose = g.X[new_k].copy()
-            self._pending = 0
-            self.stats["solves"] += 1
-            self._redraw()
-            self.node_poses = {j: self._lens(g.X[j]) for j in range(len(g.X))}
-            if self.on_graph is not None:
-                self.on_graph(dict(self.node_poses))
+        solved = undone = False
+        if self._pending and ((snap and SOLVE_ON_SNAP) or self._pending >= EVERY):
+            solved = True
+            undone = not self._solve(new_k, pts, nrm, band, frame.stamp)
         else:
             self.maps.setdefault(band, BandMap()).add(*g.drawn(new_k), new_k)
 
         if self._log is not None:
             self._log.write(json.dumps({"frame": frame.id, "node": new_k, "step": "matched" if not snap and hit_nodes
                                         is not None else "gyro+odometry", "tie": tied, "snap": snap,
-                                        "solved": self._pending == 0 and tied == 1,
+                                        "solved": solved and not undone, "undone": undone,
                                         "pose": [round(float(v), 3) for v in self.pose]}) + "\n")
 
         return inliers, tied
+
+    def _solve(self, k, pts, nrm, band, stamp):
+        """Re-solve the graph with the ties waiting, and redraw the map.
+        With CHECK_SOLVES: undone -- the ties dropped -- if the scan of the
+        moment fits what was mapped here more than TIE_AGE before worse
+        than it did. True if kept."""
+        g = self.graph
+        saved = (g.X.copy(), self.maps, self.pose.copy())
+        before = self._fit(self.pose, pts, band, stamp - TIE_AGE) if CHECK_SOLVES else None
+        g.optimise()
+        self.pose = g.X[k].copy()
+        self._redraw()
+        after = self._fit(self.pose, pts, band, stamp - TIE_AGE) if CHECK_SOLVES else None
+        waiting, self._ties_waiting, self._pending = self._ties_waiting, [], 0
+
+        worse = before is not None and after is not None and (
+            after < before - CHECK[1] if CHECK_MODE == "share" else after > before + CHECK_PULL)
+        if worse:
+            g.X, self.maps, self.pose = saved
+            drop = set(waiting)
+            g.edges = [e for i, e in enumerate(g.edges) if i not in drop]
+            self.maps.setdefault(band, BandMap()).add(*g.drawn(k), k)
+            self.stats["undone"] = self.stats.get("undone", 0) + 1
+            return False
+
+        self.stats["solves"] += 1
+        self.node_poses = {j: self._lens(g.X[j]) for j in range(len(g.X))}
+        if self.on_graph is not None:
+            self.on_graph(dict(self.node_poses))
+        return True
+
+    def _fit(self, pose, pts, band, older_than):
+        """How the scan sits on wall mapped before `older_than` (a stamp), at
+        `pose`: the share of its points within CHECK[0] of it ("share"), or
+        how far a match to it moves the pose ("pull"). None if there is too
+        little such map in reach to say."""
+        bm = self.maps.get(band)
+        if bm is None or len(pts) < 60:
+            return None
+        _, mp, mn = bm.arrays()
+        old = np.asarray(self.graph.stamps)[bm.node] < older_than
+        if old.sum() < 300:
+            return None
+        tree = cKDTree(mp[old])
+        if CHECK_MODE == "pull":
+            moved, share, _, _ = icp(pose, pts, tree, mp[old], mn[old], schedule=[0.3] * 4 + [0.15] * 4)
+            return float(math.hypot(*(moved[:2] - pose[:2]))) if share > MIN_INLIERS else None
+        w = pts @ _rot(pose[2]).T + pose[:2]
+        dist, idx = tree.query(w, distance_upper_bound=0.5)
+        hit = np.isfinite(dist)
+        if hit.sum() < 60:
+            return None
+        off = np.abs(np.einsum("ij,ij->i", w[hit] - mp[old][idx[hit]], mn[old][idx[hit]]))
+        return float(np.sum(off < CHECK[0]) / hit.sum())
 
     # -----------------------------------------------------------------
     # Helpers

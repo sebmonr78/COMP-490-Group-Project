@@ -1218,6 +1218,7 @@ class DroneApp(Examiner):
                 self.brain.send("frame", fields, arrays)
 
             if self.recorder is not None:
+                self.recorder.inputs(fields["id"], fields, arrays.get("lidar"))
                 self.recorder.pictures(fields["id"], arrays["left"], arrays["right"], arrays.get("lidar"))
 
         self._pending = None
@@ -1355,6 +1356,9 @@ class DroneApp(Examiner):
 
         if stats:
             print(f"[profile] brain rates {stats.get('rates')} ms {stats.get('ms')}", flush=True)
+            resources = stats.get("resources") or {}
+            print(f"[profile] brain cpu {resources.get('threads')} (% of a core, by thread) "
+                  f"processes {resources.get('processes')}", flush=True)
 
         # The replica's pictures are drawn on the painter's thread, outside the
         # loop timed above, so a slow one never shows there -- only as a drag

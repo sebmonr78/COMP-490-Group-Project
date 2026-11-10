@@ -149,6 +149,8 @@
    10.0
   ],
   "_keyframe_spacing": "metres and degrees of movement before another view is kept for redrawing the map",
+  "redraw_after": 0.025,
+  "_redraw_after": "metres a node must have moved (a turn counted at 2 m) since its scans were drawn before a loop closure redraws the maps: half a cell",
   "solid": {
    "_comment": [
     "What is THERE, at any height up to just under the ceiling: the map as",

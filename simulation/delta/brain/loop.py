@@ -200,6 +200,8 @@ class Brain:
 
         self.rates = {name: Rate() for name in ("frames", "perception")}
         self.usage = resources_module.Usage()
+        self.thread_usage = resources_module.Threads()
+        self._thread_ids = {"frames": threading.get_native_id()}     # the main thread: frames in, localization
         self._resources = {}
         self._resources_at = 0.0
         self.timing = {}
@@ -207,6 +209,7 @@ class Brain:
         self.last_stamp = 0.0
         self.graph_dirty = False
         self._rebuilt_at = 0.0
+        self._drawn_poses = {}             # node -> the pose its scans were last drawn at
 
         self.rectifier = rectify.Rectifier(rig, self.size)
         self._load_models(hello)
@@ -418,6 +421,8 @@ class Brain:
 
     def _guarded(self, loop):
         def run():
+            self._thread_ids[loop.__name__.lstrip("_")] = threading.get_native_id()
+
             while self.running:
                 try:
                     loop()
@@ -557,7 +562,27 @@ class Brain:
         return False
 
     def _on_graph(self, poses):
-        self.graph_dirty = True
+        """A re-solve moved the nodes: redraw the maps only if one moved by
+        about half a cell (occupancy.redraw_after; a turn counted at 2 m)
+        from where its scans were last drawn. Re-solves come every 2 s and
+        two in three move nothing by 2 cm, yet each redrew the grid and
+        rebuilt the replica: a core, all the time, for nothing to see. Small
+        moves add up against the drawn poses until they do matter."""
+        limit = float(self.settings.occupancy.redraw_after)
+        drawn = self._drawn_poses
+
+        for node, pose in poses.items():
+            old = drawn.get(node)
+
+            if old is None:
+                continue
+
+            turned = abs(math.atan2(pose[1, 0], pose[0, 0]) - math.atan2(old[1, 0], old[0, 0]))
+            turned = min(turned, 2.0 * math.pi - turned)
+
+            if math.hypot(pose[0, 3] - old[0, 3], pose[1, 3] - old[1, 3]) + 2.0 * turned > limit:
+                self.graph_dirty = True
+                return
 
     def _changes(self):
         """The rolling and solid layers' change trackers, for the grid there
@@ -605,6 +630,7 @@ class Brain:
         self.graph_dirty = False
         self._rebuilt_at = time.monotonic()
         poses = dict(self.localizer.node_poses)
+        self._drawn_poses = dict(poses)
 
         with self.lock:
             if self.corrector is not None:
@@ -767,6 +793,8 @@ class Brain:
 
                 kept = len(self.grid.scans)
                 self.grid.add(scan, pose, *self._lidar_scans(frame, fix, lens_height, altitude))
+                # Where this scan's node was when it was drawn (_on_graph).
+                self._drawn_poses.setdefault(fix.anchor, pose @ np.linalg.inv(fix.anchor_from_base))
 
                 self.view = View(frame.id, depth_map, pose, frame.size)
 
@@ -1008,6 +1036,7 @@ class Brain:
 
         self._resources = {
             "processes": self.usage.measure({"brain": os.getpid(), "rtabmap": bridge}),
+            "threads": self.thread_usage.measure(dict(self._thread_ids)),
             "map_2d": {"mb": round(grid_mb, 1), "scans": scans},
             "replica": {"cubes": len(self.replica), "mb": round(cubes_mb, 1),
                         "views": len(self.replica.views), "views_mb": round(views_mb, 1)},

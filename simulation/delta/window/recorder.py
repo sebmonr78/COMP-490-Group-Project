@@ -5,6 +5,10 @@ What an offload computer would be sent -- every third frame's stereo pair
 model and the slower maps can be made from it after (or beside) the drive,
 with the brain's own poses from its lidar_slam.jsonl.
 
+And in inputs.jsonl, every frame's sensor readings as the brain got them --
+IMU, gyro, axle, flow, rangefinders, the lidar ring -- so its localization
+can be run again on the same drive, changed, in seconds.
+
 Kept apart, in truth.jsonl, where the drone really was at EVERY frame: the
 examiner's, for scoring those maps and drawing the answer, never for
 building them.
@@ -25,6 +29,11 @@ from delta.rig import intrinsics_for
 
 EVERY = 3              # every third frame: ~3 a second at 9 frames a second
 
+# What a frame may carry that a sensor measured (tests/test_brain.py's
+# SENSOR_FIELDS): nothing oracle goes into inputs.jsonl.
+SENSORS = ("stamp", "imu_yaw", "imu_pitch", "imu_roll", "gyro_yaw", "odometer", "flow", "range_down",
+           "range_laser", "climb_rate")
+
 
 class Recorder:
     def __init__(self, folder, rig, lidar):
@@ -32,6 +41,7 @@ class Recorder:
         (self.folder / "frames").mkdir(parents=True, exist_ok=True)
         self.hfov = float(rig.camera(rig.stereo_pair[0]).hfov)
         self._truth = open(self.folder / "truth.jsonl", "w")
+        self._inputs = open(self.folder / "inputs.jsonl", "w")
         self._pending = {}
         self._queue = queue.Queue(maxsize=64)
         self.dropped = 0
@@ -54,6 +64,16 @@ class Recorder:
             "altitude": round(float(altitude), 4), "flying": bool(flying), "floor_y": round(float(floor_y), 4),
         }) + "\n")
 
+    def inputs(self, frame_id, fields, lidar):
+        """Every frame's sensor readings, as sent to the brain."""
+        note = {"frame": frame_id, **{k: fields[k] for k in SENSORS if k in fields}}
+
+        # The ring unrounded: a replay has to be the same drive to the bit.
+        if lidar is not None:
+            note["lidar"] = [None if not np.isfinite(r) else float(r) for r in lidar]
+
+        self._inputs.write(json.dumps(note) + "\n")
+
     def wanted(self, frame_id):
         return frame_id % EVERY == 0
 
@@ -75,6 +95,7 @@ class Recorder:
     def close(self):
         self._queue.put(None)
         self._truth.close()
+        self._inputs.close()
 
     def _write(self):
         while True:

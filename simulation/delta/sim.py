@@ -448,9 +448,12 @@ class Gyro:
 
     Calibrated while the drone sits still at power-on, so what is left is a
     small bias -- 0.02 deg/s, of either sign, wandering by about 0.01 deg/s
-    over minutes -- and a little noise: about 10 degrees over a 15-minute
-    drive, where the baseboard IMU above (0.1 deg/s) makes 80. Like it, no
-    magnetometer: the zero is arbitrary.
+    over minutes -- and a little noise: 1.2 to 1.9 degrees a minute as
+    measured on recorded drives (~/delta-speedtest/sensor_bench.py), 20-30
+    over a 15-minute drive, where the baseboard IMU above (0.1 deg/s) makes
+    90. Pessimistic on purpose: an ICM-42688-P calibrated at rest is put at
+    0.1-1 degree a minute (0.005 deg/s per degree C of warming). Like the
+    IMU, no magnetometer: the zero is arbitrary.
 
     A simulation of a real sensor, not an oracle -- it reports how far the
     drone has turned, never which way it faces in the house.

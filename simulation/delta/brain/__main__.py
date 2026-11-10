@@ -30,8 +30,16 @@ from delta.brain import config
 # reads JSON and nothing else). A value already in the environment wins.
 THREADS = str(int(config.load().threads))
 
-for _name in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "OPENCV_FOR_THREADS_NUM"):
+for _name in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENCV_FOR_THREADS_NUM"):
     os.environ.setdefault(_name, THREADS)
+
+# NumPy's BLAS gets one thread, whatever `threads` says. The brain's matrices
+# are 3 x 3 poses and scans of a few hundred points: more threads compute
+# nothing faster, and OpenBLAS's idle ones spin. Measured: the lidar SLAM
+# takes 1% of a core at 9.5 frames a second with one BLAS thread and 208%
+# with four (~/delta-speedtest/blas_spin.py), and the whole brain 4 cores
+# where its own loops used under one.
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
 
 os.environ.setdefault("OMP_WAIT_POLICY", "PASSIVE")
 
