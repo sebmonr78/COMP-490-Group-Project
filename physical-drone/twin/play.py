@@ -32,8 +32,11 @@ Space pauses, G, R, F... switch drawing options), it never says when a key
 is let go, and its tracking camera snaps back when slid.
 """
 
+import csv
+from datetime import datetime
 import math
 import os
+from pathlib import Path
 import platform
 import time
 
@@ -310,6 +313,13 @@ class App:
         self.drag = None                        # "camera" or "push" while a button is down
         self.message, self.message_until = "", 0.0
         self.energy_wh = 0.0
+        self.run_timestamp = datetime.now().astimezone().isoformat()
+        self.total_simulation_time = 0.0
+        self.total_flight_time = 0.0
+        self.total_roll_time = 0.0
+        self.speed_accumulator = 0.0
+        self.height_accumulator = 0.0
+        self.power_accumulator = 0.0
         self.names = {i: mujoco.mj_id2name(m, mujoco.mjtObj.mjOBJ_GEOM, i) or "" for i in range(m.ngeom)}
         self.clock = (time.perf_counter(), self.twin.data.time)
         self.pace = (time.perf_counter(), self.twin.data.time, 1.0)    # for the sim speed readout
@@ -534,6 +544,32 @@ class App:
     def quit(self):
         self.running = False
 
+    def collect_frame(self, frame):
+        twin, d = self.twin, self.twin.data
+        self.total_simulation_time += frame
+        if self.pilot.mode == "flying":
+            self.total_flight_time += frame
+        elif self.pilot.mode == "rolling":
+            self.total_roll_time += frame
+        self.speed_accumulator += float(np.linalg.norm(d.qvel[0:3])) * frame
+        self.height_accumulator += (float(d.qpos[2]) - twin.body.spec["cage"]["radius"]) * frame
+        self.power_accumulator += twin.watts() * frame
+
+    def save_run(self):
+        path = Path(__file__).resolve().parent.parent / "simulation_runs.csv"
+        total = self.total_simulation_time
+        fields = ["timestamp", "total_simulation_time_s", "total_flight_time_s", "total_roll_time_s",
+                  "average_speed_m_s", "average_height_m", "average_power_w"]
+        with path.open("a", newline="", encoding="utf-8") as output:
+            writer = csv.writer(output)
+            if output.tell() == 0:
+                writer.writerow(fields)
+            values = [total, self.total_flight_time, self.total_roll_time,
+                      self.speed_accumulator / total if total else 0.0,
+                      self.height_accumulator / total if total else 0.0,
+                      self.power_accumulator / total if total else 0.0]
+            writer.writerow([self.run_timestamp, *(f"{value:.3f}" for value in values)])
+
     def sticks(self):
         h = self.held
         return (bool(h & FORWARD_KEYS) - bool(h & BACK_KEYS), bool(h & LEFT_KEYS) - bool(h & RIGHT_KEYS),
@@ -623,19 +659,25 @@ class App:
         """The loop: physics, picture, input, ~60 times a second. `hook(app)`
         runs each frame (the self-test drives the window through it)."""
         frame = 1.0 / FRAME_RATE
-        while self.running and not glfw.window_should_close(self.window):
-            start = time.perf_counter()
-            self.advance()
-            self.draw()
-            glfw.swap_buffers(self.window)
-            glfw.poll_events()
-            if hook is not None:
-                hook(self)
-            spare = frame - (time.perf_counter() - start)
-            if spare > 0:
-                time.sleep(spare)
-        self.context.free()
-        glfw.terminate()
+        try:
+            while self.running and not glfw.window_should_close(self.window):
+                start = time.perf_counter()
+                self.advance()
+                self.collect_frame(frame)
+                self.draw()
+                glfw.swap_buffers(self.window)
+                glfw.poll_events()
+                if hook is not None:
+                    hook(self)
+                spare = frame - (time.perf_counter() - start)
+                if spare > 0:
+                    time.sleep(spare)
+        finally:
+            try:
+                self.save_run()
+            finally:
+                self.context.free()
+                glfw.terminate()
 
     def snapshot(self, path):
         """What the window shows now, saved as a picture."""
