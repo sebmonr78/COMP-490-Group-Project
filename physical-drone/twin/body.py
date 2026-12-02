@@ -111,6 +111,7 @@ def _hoop(grams, radius, normal):
 
 
 def _part_geoms(spec, part):
+    drone = spec["collision_groups"]["drone"]
     grams = part["grams"]
     centres = placements(spec, part)
     mass = grams / 1000.0 / len(centres)
@@ -119,7 +120,8 @@ def _part_geoms(spec, part):
     out = []
 
     for i, c in enumerate(centres):
-        tag = f'name="{name}_{i}" mass="{mass:.6g}" rgba="{rgba}" contype="0" conaffinity="0"'
+        tag = (f'name="{name}_{i}" mass="{mass:.6g}" rgba="{rgba}" '
+               f'group="{drone["group"]}" contype="0" conaffinity="0"')
 
         if part["shape"] == "box":
             half = [s / 2.0 for s in part["size"]]
@@ -138,6 +140,8 @@ def mjcf(spec, motor_model, world=""):
     """The MuJoCo XML for the drone, standing on a floor, with `world` (more
     MJCF: walls, furniture, things to push) around it."""
     cage, gimbal, floor = spec["cage"], spec["gimbal"], spec["floor"]
+    drone_group = spec["collision_groups"]["drone"]
+    environment_group = spec["collision_groups"]["environment"]
     radius = cage["radius"]
     props = next(p for p in spec["parts"] if p["name"] == "props")
     hover = sum(p["grams"] for p in spec["parts"]) + gimbal["inner"]["grams"] \
@@ -165,7 +169,8 @@ def mjcf(spec, motor_model, world=""):
                       for lat in np.radians([-60, -30, 0, 30, 60])],
                    cage["bar"]),
     ]
-    looks = 'contype="0" conaffinity="0" mass="0"'
+    looks = (f'group="{drone_group["group"]}" contype="0" '
+             f'conaffinity="0" mass="0"')
     shell = 2.0 / 3.0 * cage["grams"] / 1000.0 * radius ** 2
     actuators = [f'<motor name="motor{i}" site="rotor{i}" gear="0 0 1 0 0 {-s * twist:.6g}"'
                  f' ctrllimited="true" ctrlrange="0 {motor_model.max_thrust:.6g}"/>'
@@ -176,6 +181,9 @@ def mjcf(spec, motor_model, world=""):
 <mujoco model="delta_twin">
   <compiler angle="radian" inertiafromgeom="auto"/>
   <option timestep="0.001" integrator="implicitfast"/>
+  <default>
+    <geom group="{environment_group["group"]}" contype="{environment_group["contype"]}" conaffinity="{environment_group["conaffinity"]}"/>
+  </default>
   <visual>
     <global offwidth="1280" offheight="720"/>
     <quality shadowsize="4096"/>
@@ -206,7 +214,7 @@ def mjcf(spec, motor_model, world=""):
           <body name="cage">
             <joint name="bearing_top_bottom" type="hinge" axis="0 0 1" {bearing}/>
             <inertial pos="0 0 0" mass="{cage['grams'] / 1000.0}" diaginertia="{shell:.6g} {shell:.6g} {shell:.6g}"/>
-            <geom name="cage" type="sphere" size="{radius}" rgba="0 0 0 0" condim="6" friction="{friction}"/>
+            <geom name="cage" type="sphere" size="{radius}" rgba="0 0 0 0" group="{drone_group["group"]}" contype="{drone_group["contype"]}" conaffinity="{drone_group["conaffinity"]}" condim="6" friction="{friction}"/>
             <geom name="cage_bars" type="mesh" mesh="cage_bars" rgba="0.95 0.95 0.95 0.8" {looks}/>
           </body>
         </body>
@@ -273,6 +281,11 @@ class Body:
 
     def electronics_watts(self):
         return sum(p.get("watts", 0.0) for p in self.spec["parts"]) / self.spec["converter"]
+
+    @property
+    def relative_altitude_sensor(self):
+        return next(p for p in self.spec["parts"]
+                    if p["name"] == "Gravity: URM09 Ultrasonic Distance Sensor")
 
     def report(self):
         twist = self.model.actuator_gear[0][5]

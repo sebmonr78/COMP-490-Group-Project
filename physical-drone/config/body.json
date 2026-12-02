@@ -46,11 +46,18 @@
    "at": [[0.05, 0, 0], [-0.05, 0, 0], [0, 0.03, 0], [0, -0.03, 0]], "watts": 2.0},
   {"name": "tf-luna", "grams": 5, "shape": "box", "size": [0.035, 0.021, 0.014], "at": [0.015, 0, -0.089], "watts": 0.4},
   {"name": "optical flow", "grams": 2, "shape": "box", "size": [0.015, 0.015, 0.005], "at": [-0.015, 0.015, -0.085], "watts": 0.1},
-  {"name": "sonar", "grams": 9, "shape": "box", "size": [0.045, 0.02, 0.015], "at": [-0.01, -0.025, -0.0895], "watts": 0.1},
+  {"name": "Gravity: URM09 Ultrasonic Distance Sensor", "grams": 9, "shape": "box", "size": [0.045, 0.02, 0.015], "at": [-0.01, -0.025, -0.0895],
+   "min_range_m": 0.02, "max_range_m": 5.0, "power_min_w": 0.066, "power_max_w": 0.110},
   {"name": "radio", "grams": 2, "shape": "box", "size": [0.02, 0.012, 0.005], "at": [-0.04, 0.04, 0.005], "watts": 0.3},
   {"name": "wires and screws", "grams": 50, "shape": "box", "size": [0.06, 0.06, 0.04], "at": [0, 0, -0.01]}
  ],
  "converter": 0.9,
+
+ "collision_groups": {
+  "drone": {"group": 0, "contype": 1, "conaffinity": 3},
+  "environment": {"group": 1, "contype": 2, "conaffinity": 3}
+ },
+ "_collision_groups": "MuJoCo geom groups filter ray visibility; contype/conaffinity keep the drone colliding with the environment.",
 
  "motors": {
   "name": "EMAX ECO II 2207 2400KV, 5-inch 3-blade props",

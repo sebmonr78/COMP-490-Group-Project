@@ -319,6 +319,7 @@ class App:
         self.total_roll_time = 0.0
         self.speed_accumulator = 0.0
         self.height_accumulator = 0.0
+        self.relative_height_accumulator = 0.0
         self.power_accumulator = 0.0
         self.names = {i: mujoco.mj_id2name(m, mujoco.mjtObj.mjOBJ_GEOM, i) or "" for i in range(m.ngeom)}
         self.clock = (time.perf_counter(), self.twin.data.time)
@@ -546,6 +547,7 @@ class App:
 
     def collect_frame(self, frame):
         twin, d = self.twin, self.twin.data
+        twin.flight_state = self.pilot.mode
         self.total_simulation_time += frame
         if self.pilot.mode == "flying":
             self.total_flight_time += frame
@@ -553,13 +555,14 @@ class App:
             self.total_roll_time += frame
         self.speed_accumulator += float(np.linalg.norm(d.qvel[0:3])) * frame
         self.height_accumulator += (float(d.qpos[2]) - twin.body.spec["cage"]["radius"]) * frame
+        self.relative_height_accumulator += twin.relative_height() * frame
         self.power_accumulator += twin.watts() * frame
 
     def save_run(self):
         path = Path(__file__).resolve().parent.parent / "simulation_runs.csv"
         total = self.total_simulation_time
         fields = ["timestamp", "total_simulation_time_s", "total_flight_time_s", "total_roll_time_s",
-                  "average_speed_m_s", "average_height_m", "average_power_w"]
+                  "average_speed_m_s", "average_height_m", "average_relative_height_m", "average_power_w"]
         with path.open("a", newline="", encoding="utf-8") as output:
             writer = csv.writer(output)
             if output.tell() == 0:
@@ -567,6 +570,7 @@ class App:
             values = [total, self.total_flight_time, self.total_roll_time,
                       self.speed_accumulator / total if total else 0.0,
                       self.height_accumulator / total if total else 0.0,
+                      self.relative_height_accumulator / total if total else 0.0,
                       self.power_accumulator / total if total else 0.0]
             writer.writerow([self.run_timestamp, *(f"{value:.3f}" for value in values)])
 
@@ -587,6 +591,7 @@ class App:
         while d.time < wanted and budget > 0:
             if twin.steps % 2 == 0:
                 self.pilot.step(forward, turn, climb, fast, 2.0 / SIM_HZ)
+            twin.flight_state = self.pilot.mode
             twin.step(self.pilot.sp)
             self.energy_wh += twin.watts() / SIM_HZ / 3600.0
             budget -= 1
@@ -642,6 +647,7 @@ class App:
         rows = [
             ("", self.pilot.mode.upper()),
             ("height", f"{d.qpos[2] - floor:.2f} m"),
+            ("relative height", f"{twin.relative_height():.2f} m"),
             ("speed", f"{np.linalg.norm(d.qvel[0:3]):.2f} m/s"),
             ("lean", f"{math.degrees(tilt(d.qpos[3:7])):.1f} deg"),
             ("heading", f"{math.degrees(heading(d.qpos[3:7])):.0f} deg"),

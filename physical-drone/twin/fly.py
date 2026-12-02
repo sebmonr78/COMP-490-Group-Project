@@ -63,6 +63,7 @@ class Twin:
         self.drive = np.zeros(3)       # Rolling: world-frame newtons on the cage (a stand-in for the drive)
         self.yaw_torque = 0.0          # Rolling: N m about the frame's up axis
         self.drive_watts = 0.0         # Rolling: electrical power the drive is assumed to draw
+        self.flight_state = None       # Interactive mode; scripted runs use brain.airborne
         self.steps = 0
         self.thrust_cmd = np.zeros(4)
 
@@ -108,7 +109,40 @@ class Twin:
         self.steps += 1
 
     def watts(self):
-        return sum(motor.watts for motor in self.motors) + self.body.electronics_watts() + self.drive_watts
+        sensor = self.body.relative_altitude_sensor
+        sensor_on = (self.brain.airborne if self.flight_state is None
+                     else self.flight_state == "flying")
+        sensor_watts = 0.0
+        if sensor_on:
+            distance = np.clip(self.relative_height(flying=True),
+                               sensor["min_range_m"], sensor["max_range_m"])
+            fraction = ((distance - sensor["min_range_m"]) /
+                        (sensor["max_range_m"] - sensor["min_range_m"]))
+            sensor_watts = sensor["power_min_w"] + fraction * (sensor["power_max_w"] - sensor["power_min_w"])
+        return (sum(motor.watts for motor in self.motors) + self.body.electronics_watts()
+                + sensor_watts + self.drive_watts)
+
+    def relative_height(self, flying=None):
+        """Distance below the URM09 to the first visible object, in metres."""
+        sensor = self.body.relative_altitude_sensor
+        if flying is None:
+            flying = (self.brain.airborne if self.flight_state is None
+                      else self.flight_state == "flying")
+        floor_height = float(self.data.qpos[2] - self.body.spec["cage"]["radius"])
+        if not flying:
+            return floor_height
+
+        frame = self.body.frame
+        origin = (self.data.xpos[frame]
+                  + self.data.xmat[frame].reshape(3, 3) @ np.asarray(sensor["at"], float))
+        geomid = np.array([-1], dtype=np.int32)
+        geomgroup = np.zeros(6, dtype=np.uint8)
+        geomgroup[self.body.spec["collision_groups"]["environment"]["group"]] = 1
+        distance = mujoco.mj_ray(self.model, self.data, origin, np.array([0.0, 0.0, -1.0]),
+                                  geomgroup, True, frame, geomid)
+        if distance >= 0.14:
+            return float(distance)
+        return floor_height if distance >= 0.0 else sensor["max_range_m"]
 
 
 def run(script, film=False, out=None, width=640, height=360):
@@ -271,6 +305,7 @@ def _row(twin, sp, label):
         "thrust": np.array([mo.thrust for mo in twin.motors]),
         "motor_share": np.array([mo.thrust / full for mo in twin.motors]),
         "watts": twin.watts(),
+        "relative_height": twin.relative_height(),
         "motor_watts": np.array([mo.watts for mo in twin.motors]),
         "cage_spin": cage[0:3].copy(),
         "bearings": d.qpos[7:10].copy(),
