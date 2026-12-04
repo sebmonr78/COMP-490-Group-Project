@@ -597,15 +597,11 @@ class World:
     """
 
     def __init__(self, stage="process", true_depth=False,
-<<<<<<< HEAD
-                 viewer_size=(800, 540), viewer_hfov=80.0):
-=======
                  viewer_size=(800, 540), viewer_hfov=80.0, rearrange=None):
         """`rearrange`: a seed to move some furniture before the run starts
         (house_objects.py), so the run has something to find changed; None
         leaves the house as HSSD made it. The changes are in `rearranged`."""
         from delta import house_objects
->>>>>>> Sebastian-branch
         from delta.drone import Drone, find_spot_near
 
         self.config = load_project_config()
@@ -632,8 +628,6 @@ class World:
         load_or_generate_navmesh(self.simulator, navmesh_file, self.config["drone"])
 
         self.pathfinder = self.simulator.pathfinder
-<<<<<<< HEAD
-=======
         self.categories = house_objects.load_categories(root)
 
         # Where the drone starts is worked out on the house as HSSD made it,
@@ -661,18 +655,11 @@ class World:
 
             print(f"Rearranged the house (seed {rearrange}):")
             print(house_objects.describe(self.rearranged) or "  nothing could be moved")
->>>>>>> Sebastian-branch
 
         self.drone = Drone(
             self.simulator, diameter=float(self.config["drone"]["diameter"])
         )
-<<<<<<< HEAD
-        self.drone.place_at(
-            find_spot_near(self.pathfinder, self.start_position())
-        )
-=======
         self.drone.place_at(spot)
->>>>>>> Sebastian-branch
 
         self.viewer_node = self.simulator.agents[SPECTATOR].scene_node
         self.blocked = False

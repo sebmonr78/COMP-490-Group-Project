@@ -47,13 +47,9 @@ from delta.brain import (
     height as height_module,
     localize,
     map_localize,
-<<<<<<< HEAD
-    navmap,
-=======
     explore as explore_module,
     navmap,
     objects as objects_module,
->>>>>>> Sebastian-branch
     occupancy,
     planner,
     rectify,
@@ -181,8 +177,6 @@ class Brain:
 
         # The place in 3D and colour (replica.py), built on its own thread.
         self.replica = replica_module.Replica(settings.replica)
-<<<<<<< HEAD
-=======
 
         # What it has seen, and where (objects.py). Sightings arrive with the
         # frames -- from the sim's oracle detector for now (--objects oracle),
@@ -197,7 +191,6 @@ class Brain:
         # next to see what it has not. None: it goes where it is driven.
         self.explorer = (explore_module.Explorer(settings.exploration)
                          if hello.get("explore") else None)
->>>>>>> Sebastian-branch
         self._replica_jobs = queue.Queue()
         self._chores = queue.Queue()        # slow occasional jobs (_do_chores)
         self._chores_waiting = set()        # ...and which kinds are queued or running
@@ -317,8 +310,6 @@ class Brain:
         if self.pose_source == "rtabmap":
             self.saved_root_map = meta.get("root_map", 0)
 
-<<<<<<< HEAD
-=======
         # Exploring again: go back to where the last scan turned round
         explored = self.memory_dir / "explore.json"
         if self.explorer is not None and explored.exists():
@@ -327,7 +318,6 @@ class Brain:
             except (ValueError, KeyError, TypeError):
                 self.explorer.revisit = []
 
->>>>>>> Sebastian-branch
         self.status(
             f"Remembered a map from {meta.get('saved', 'last time')}; "
             "looking for somewhere I recognise."
@@ -367,8 +357,6 @@ class Brain:
         if grid is not None:
             grid.save(self.memory_dir / "grid.npz")
 
-<<<<<<< HEAD
-=======
         # Where it turned round: the next scan from this memory goes back there
         if self.explorer is not None:
             partial = self.memory_dir / "explore.json.partial"
@@ -385,7 +373,6 @@ class Brain:
                  "max_range": float(self.settings.objects.max_range)},
             )
 
->>>>>>> Sebastian-branch
         with self.lock:
             latest = self.localizer.fixes.latest
 
@@ -411,15 +398,11 @@ class Brain:
 
     def run(self):
         """Serve the sim until it disconnects, then save and stop."""
-<<<<<<< HEAD
-        for loop in (self._perceive, self._publish, self._build_replica, self._do_chores):
-=======
         loops = [self._perceive, self._publish, self._build_replica, self._do_chores]
         if self.explorer is not None:
             loops.append(self._explore)
 
         for loop in loops:
->>>>>>> Sebastian-branch
             threading.Thread(
                 target=self._guarded(loop), daemon=True, name=loop.__name__
             ).start()
@@ -490,12 +473,9 @@ class Brain:
 
         self.localizer.submit(frame, pair)
         self.latest.put(frame.id, (frame, pair))
-<<<<<<< HEAD
-=======
 
         if self.objects is not None and frame.true_sightings:
             self._sightings.append((frame.id, frame.true_sightings))
->>>>>>> Sebastian-branch
         self.last_stamp = frame.stamp
         self.rates["frames"].tick()
 
@@ -507,13 +487,10 @@ class Brain:
         elif name == "clear":
             with self.lock:
                 self.route = None
-<<<<<<< HEAD
-=======
         elif name == "looked" and self.explorer is not None:
             self.explorer.looked(fields.get("look", 0))
         elif name == "bumped" and self.explorer is not None:
             self.explorer.bumped(fields["xy"])
->>>>>>> Sebastian-branch
         elif name == "save":
             self.save()
             self.status("Map saved.")
@@ -568,12 +545,9 @@ class Brain:
             self.saved_root_map = None
             self.epoch += 1
 
-<<<<<<< HEAD
-=======
             if self.explorer is not None:
                 self.explorer.forget_revisits()
 
->>>>>>> Sebastian-branch
             # Kept, not deleted: RTAB-Map may still recognise it later.
             for name in ("grid.npz", "meta.json"):
                 saved = self.memory_dir / name
@@ -810,8 +784,6 @@ class Brain:
     # Planning on the map the drone built
     # -----------------------------------------------------------------
 
-<<<<<<< HEAD
-=======
     def _explore(self):
         """Exploring on its own: twice a second, decide where to go (explore.py).
 
@@ -848,7 +820,6 @@ class Brain:
                 self.status(message)
                 last_message = message
 
->>>>>>> Sebastian-branch
     def _plan(self, target_xy, label):
         with self.lock:
             if self.grid is None:
@@ -922,10 +893,7 @@ class Brain:
                     self._chore("save")
 
             self._measure_resources()
-<<<<<<< HEAD
-=======
             self._remember_objects()
->>>>>>> Sebastian-branch
             started = time.monotonic()
             fields, arrays = self._snapshot()
 
@@ -936,8 +904,6 @@ class Brain:
             except Closed:
                 return
 
-<<<<<<< HEAD
-=======
     def _remember_objects(self):
         """Takes in the sightings whose frames localization has placed.
 
@@ -967,7 +933,6 @@ class Brain:
             if fix.ok and fix.pose is not None and self.saved_root_map is None:
                 self.objects.add(sightings, fix, dict(self.localizer.node_poses))
 
->>>>>>> Sebastian-branch
     def _send_replica(self):
         """The replica, on its own and only now and then: it runs to a few
         hundred thousand cubes, too much to send with every state. Sent as
@@ -1146,8 +1111,6 @@ class Brain:
         if self._rooms is not None:
             fields["rooms"], arrays["rooms"] = self._rooms
 
-<<<<<<< HEAD
-=======
         # Exploring: what the window is to do (turn round, follow, stop)
         if self.explorer is not None:
             fields["explore"] = self.explorer.report()
@@ -1156,7 +1119,6 @@ class Brain:
         if self.objects is not None:
             fields["things"] = self.objects.things(dict(self.localizer.node_poses))
 
->>>>>>> Sebastian-branch
         fields["stats"] = {
             "rates": {name: round(rate.value, 1) for name, rate in self.rates.items()},
             "ms": {name: round(value) for name, value in self.timing.items()},

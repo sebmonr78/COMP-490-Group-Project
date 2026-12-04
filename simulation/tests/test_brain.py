@@ -162,10 +162,7 @@ def the_brain_ignores_truth_it_was_not_given():
     assert frame.true_pose is None, "a frame invented a true pose"
     assert frame.true_depth is None, "a frame invented a true depth"
     assert frame.true_altitude is None, "a frame invented a true altitude"
-<<<<<<< HEAD
-=======
     assert frame.true_sightings is None, "a frame invented object sightings"
->>>>>>> Sebastian-branch
 
     return "a plain frame carries no truth"
 
@@ -815,8 +812,6 @@ def an_open_plan_kitchen_is_one_room_with_the_living_room():
     return f"one room of {found.rooms[0].area:.1f} m2 across a 2.5 m opening"
 
 
-<<<<<<< HEAD
-=======
 # ---------------------------------------------------------------------
 # Objects (objects.py)
 # ---------------------------------------------------------------------
@@ -1168,7 +1163,6 @@ def coming_back_it_rechecks_the_old_spots_first():
     return "turned until recognised, then the nearest old spot, and looked round"
 
 
->>>>>>> Sebastian-branch
 TESTS = [
     the_brain_cannot_reach_the_simulator,
     the_truth_is_only_sent_when_asked_for,
@@ -1191,8 +1185,6 @@ TESTS = [
     two_rooms_are_split_at_their_door,
     furniture_does_not_split_a_room,
     an_open_plan_kitchen_is_one_room_with_the_living_room,
-<<<<<<< HEAD
-=======
     an_object_is_remembered_where_it_was_seen,
     one_glimpse_is_not_trusted,
     two_things_side_by_side_stay_two,
@@ -1207,7 +1199,6 @@ TESTS = [
     a_bump_gives_the_goal_up_and_blocks_the_spot,
     exploring_drives_round_a_wall_that_appears_on_the_way,
     coming_back_it_rechecks_the_old_spots_first,
->>>>>>> Sebastian-branch
 ]
 
 

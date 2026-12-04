@@ -103,8 +103,6 @@ class RigProcess:
         self.busy = frame_id
         self._connection.send((frame_id, frame_id % SLOTS, list(translation), list(rotation_wxyz)))
 
-<<<<<<< HEAD
-=======
     def rearrange(self, ops):
         """Move the furniture as the window's house was (house_objects.apply_ops).
 
@@ -113,7 +111,6 @@ class RigProcess:
         if ops:
             self._connection.send(("rearrange", ops))
 
->>>>>>> Sebastian-branch
     def close(self):
         try:
             self._connection.send(None)
@@ -164,15 +161,12 @@ def _serve(connection, memory_name, stage, true_depth):
         if message is None:
             break
 
-<<<<<<< HEAD
-=======
         if message[0] == "rearrange":
             from delta.house_objects import apply_ops
 
             apply_ops(simulator, message[1])
             continue
 
->>>>>>> Sebastian-branch
         frame_id, slot, translation, (w, x, y, z) = message
         node.translation = mn.Vector3(*translation)
         node.rotation = mn.Quaternion(mn.Vector3(x, y, z), w)

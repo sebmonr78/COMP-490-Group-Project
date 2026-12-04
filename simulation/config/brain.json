@@ -7,16 +7,10 @@
   "navmesh, so they are measurements rather than guesses -- except the ones",
   "under `drone`, which are this robot's own.",
   "",
-<<<<<<< HEAD
-  "Sections the glasses had and DELTA does not: detection (YOLOE), objects",
-  "(object memory), hazard (the blind-wearer beeps), guidance, speech and",
-  "language (Piper and Gemma). DELTA maps; it does not talk to anybody."
-=======
   "Sections the glasses had and DELTA does not: detection (YOLOE, not yet:",
   "objects are sighted by the sim's oracle detector for now), hazard (the",
   "blind-wearer beeps), guidance, speech and language (Piper and Gemma).",
   "DELTA maps and remembers objects; it does not talk to anybody."
->>>>>>> Sebastian-branch
  ],
  "link": {
   "host": "127.0.0.1",
@@ -231,8 +225,6 @@
   ],
   "replan_every": 2.0
  },
-<<<<<<< HEAD
-=======
  "exploration": {
   "min_frontier": 0.5,
   "reach": 0.4,
@@ -284,7 +276,6 @@
    "degrees. The website uses them to tell 'it is gone' from 'never looked'."
   ]
  },
->>>>>>> Sebastian-branch
  "memory": {
   "directory": "outputs/memory",
   "autosave_seconds": 30.0,

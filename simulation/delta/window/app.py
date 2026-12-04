@@ -77,10 +77,7 @@ import numpy as np  # noqa: E402
 import pygame  # noqa: E402
 
 from delta import frames  # noqa: E402
-<<<<<<< HEAD
-=======
 from delta import house_objects  # noqa: E402
->>>>>>> Sebastian-branch
 from delta.brain import config as brain_config  # noqa: E402
 from delta.drone import FAST, TILT_SPEED, TURN_SPEED, WALK_SPEED  # noqa: E402
 from delta.rig_process import RigProcess  # noqa: E402
@@ -190,8 +187,6 @@ def parse_arguments():
     parser.add_argument("--depth", choices=["da3", "oracle"], default="da3",
                         help="where the brain's depth comes from (oracle: Habitat's truth)")
     parser.add_argument("--fresh", action="store_true", help="the brain forgets everything first")
-<<<<<<< HEAD
-=======
     parser.add_argument("--objects", choices=["oracle", "none"], default="none",
                         help="what spots objects for the brain (oracle: HSSD's own labels, "
                              "for what the camera really sees; none: no object memory)")
@@ -201,7 +196,6 @@ def parse_arguments():
     parser.add_argument("--rearrange", type=str, default=None, metavar="SEED",
                         help="move some furniture before starting (a number, or 'random'), "
                              "so the run has changes to find")
->>>>>>> Sebastian-branch
     parser.add_argument("--no-odometer", action="store_true",
                         help="take the cage's axle encoder out, to measure what it adds")
     parser.add_argument("--altitude", choices=["rangefinder", "oracle"], default="rangefinder",
@@ -325,11 +319,6 @@ class DroneApp(Examiner):
             except Exception as error:
                 print(f"Drawing the cameras in the window: the camera process did not start ({error!r})")
 
-<<<<<<< HEAD
-        print("Opening the house...")
-        self.world = World(stage="process", true_depth=(args.depth == "oracle"),
-                           viewer_size=(int(PANEL / UI), int(TOP / UI)))
-=======
         # Furniture moved before the run, if asked (house_objects.py): the
         # same seed moves the same pieces to the same places every time.
         if args.rearrange == "random":
@@ -354,7 +343,6 @@ class DroneApp(Examiner):
                 ignore_ids={int(self.world.drone.object.object_id)},
             )
             print(f"Objects: {len(self.house.things)} labelled pieces of furniture in the house")
->>>>>>> Sebastian-branch
         self.drone_config = self.world.config["drone"]
         self.rig = self.world.rig
         self.imu = Imu(seed=7)
@@ -385,11 +373,8 @@ class DroneApp(Examiner):
                     "depth": args.depth,
                     "altitude": args.altitude,
                     "fresh": args.fresh,
-<<<<<<< HEAD
-=======
                     "objects": args.objects,
                     "explore": args.explore,
->>>>>>> Sebastian-branch
                     "use_tilt": not args.no_tilt,
                     "map_localize": getattr(args, "map_localize", False),
                     **({} if args.replica is None else {"replica_live": args.replica == "live"}),
@@ -441,8 +426,6 @@ class DroneApp(Examiner):
 
         if getattr(args, "roam", False):
             self.start_roam()
-<<<<<<< HEAD
-=======
 
         # Driving itself: the brain picks where to go and the autopilot
         # follows; turning round on the spot is done here when it asks.
@@ -455,7 +438,6 @@ class DroneApp(Examiner):
         self._backing = 0.0             # metres still to back off after a bump
         if self.exploring:
             self.autopilot = True
->>>>>>> Sebastian-branch
         self.next_screenshot = args.screenshots or math.inf
         self.running = True
 
@@ -595,14 +577,11 @@ class DroneApp(Examiner):
                 self.screenshot()
                 self.next_screenshot = self.clock + self.args.screenshots
 
-<<<<<<< HEAD
-=======
         try:
             self._object_report()
         except Exception as error:      # a report must never stop the brain saving
             print(f"(no object report: {error!r})")
 
->>>>>>> Sebastian-branch
         if self.brain is not None:
             self.brain.close()
 
@@ -795,17 +774,12 @@ class DroneApp(Examiner):
 
         if self.roam is not None:
             self._follow_points(self.roam, dt)
-<<<<<<< HEAD
-        elif self.autopilot:
-            self._follow_brain_route(dt)
-=======
         elif self.exploring and self._explore_step(dt):
             pass
         elif self.autopilot:
             self._follow_brain_route(dt)
             if self.exploring:
                 self._check_bump(dt)
->>>>>>> Sebastian-branch
 
         if turn:
             self.world.turn(turn)
@@ -813,8 +787,6 @@ class DroneApp(Examiner):
         if walk:
             self.world.walk(walk)
 
-<<<<<<< HEAD
-=======
     def _explore_step(self, dt):
         """Exploring: turn round when the brain asks, stop when it is done.
 
@@ -880,7 +852,6 @@ class DroneApp(Examiner):
             ahead = [x + 0.3 * math.cos(yaw), y + 0.3 * math.sin(yaw)]
             self.command("bumped", "Bumped into something; backing off.", xy=ahead)
 
->>>>>>> Sebastian-branch
     def _follow_points(self, points, dt):
         """Turn toward the next point, then walk to it, like a person would."""
         while points and math.hypot(points[0].x - self.world.drone.floor_position.x,
@@ -914,10 +885,7 @@ class DroneApp(Examiner):
         motion since that frame is added on, as a person's sense of their own
         turning and stepping would.
         """
-<<<<<<< HEAD
-=======
         self._walk_tried = False
->>>>>>> Sebastian-branch
         state = self.brain.state if self.brain else None
 
         if not state or "route" not in state or "pose" not in state:
@@ -946,10 +914,7 @@ class DroneApp(Examiner):
         else:
             self.world.turn(0.3 * relative)
             self.world.walk(WALK_SPEED * dt)
-<<<<<<< HEAD
-=======
             self._walk_tried = True
->>>>>>> Sebastian-branch
 
     def _believed_now(self, pose):
         """The brain's belief about the wearer, carried forward to now.
@@ -1171,21 +1136,16 @@ class DroneApp(Examiner):
             if self.args.depth == "oracle":
                 pictures["true_depth"] = "true_depth"
 
-<<<<<<< HEAD
-=======
             # What a perfect detector would report, twice a second (a real
             # one runs slower than the cameras): only the objects in view.
             if self.args.objects == "oracle" and self.house is not None and self._sighting_due():
                 with self.watch.part("cameras: objects"):
                     fields["true_sightings"] = self._sightings(seen)
 
->>>>>>> Sebastian-branch
             self._pending = (fields, pictures)
 
         self.frame_id += 1
 
-<<<<<<< HEAD
-=======
     def _sighting_due(self):
         every = max(1, int(round(self.frame_rate / 2.0)))
         return self.frame_id % every == 0
@@ -1260,7 +1220,6 @@ class DroneApp(Examiner):
         print(f"Objects: the brain trusts {len(found)}; {len(truth)} were in clear view at least 3 times.")
         print(f"  found {recall:.0%} of them within 0.5 m (recall); {precision:.0%} of what it trusts is real (precision)")
 
->>>>>>> Sebastian-branch
     def _continue_frame(self, rest=False):
         """Draw the next picture of the frame (all the rest if `rest`); send
         the frame when the last is done."""
