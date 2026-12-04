@@ -77,6 +77,10 @@ import numpy as np  # noqa: E402
 import pygame  # noqa: E402
 
 from delta import frames  # noqa: E402
+<<<<<<< HEAD
+=======
+from delta import house_objects  # noqa: E402
+>>>>>>> Sebastian-branch
 from delta.brain import config as brain_config  # noqa: E402
 from delta.drone import FAST, TILT_SPEED, TURN_SPEED, WALK_SPEED  # noqa: E402
 from delta.rig_process import RigProcess  # noqa: E402
@@ -186,6 +190,18 @@ def parse_arguments():
     parser.add_argument("--depth", choices=["da3", "oracle"], default="da3",
                         help="where the brain's depth comes from (oracle: Habitat's truth)")
     parser.add_argument("--fresh", action="store_true", help="the brain forgets everything first")
+<<<<<<< HEAD
+=======
+    parser.add_argument("--objects", choices=["oracle", "none"], default="none",
+                        help="what spots objects for the brain (oracle: HSSD's own labels, "
+                             "for what the camera really sees; none: no object memory)")
+    parser.add_argument("--explore", action="store_true",
+                        help="the drone drives itself round the house until it has seen all it "
+                             "can reach, then stops (the brain's explore.py)")
+    parser.add_argument("--rearrange", type=str, default=None, metavar="SEED",
+                        help="move some furniture before starting (a number, or 'random'), "
+                             "so the run has changes to find")
+>>>>>>> Sebastian-branch
     parser.add_argument("--no-odometer", action="store_true",
                         help="take the cage's axle encoder out, to measure what it adds")
     parser.add_argument("--altitude", choices=["rangefinder", "oracle"], default="rangefinder",
@@ -309,9 +325,36 @@ class DroneApp(Examiner):
             except Exception as error:
                 print(f"Drawing the cameras in the window: the camera process did not start ({error!r})")
 
+<<<<<<< HEAD
         print("Opening the house...")
         self.world = World(stage="process", true_depth=(args.depth == "oracle"),
                            viewer_size=(int(PANEL / UI), int(TOP / UI)))
+=======
+        # Furniture moved before the run, if asked (house_objects.py): the
+        # same seed moves the same pieces to the same places every time.
+        if args.rearrange == "random":
+            args.rearrange = str(int(time.time()) % 100000)
+
+        print("Opening the house...")
+        self.world = World(stage="process", true_depth=(args.depth == "oracle"),
+                           viewer_size=(int(PANEL / UI), int(TOP / UI)),
+                           rearrange=None if args.rearrange is None else int(args.rearrange))
+
+        if self.cameras is not None:
+            self.cameras.rearrange(self.world.rearranged)
+
+        # The oracle detector: the labelled furniture, for what the camera
+        # can really see each frame (house_objects.HouseObjects.sightings).
+        self.house = None
+        self._sighted = collections.Counter()
+
+        if args.objects == "oracle":
+            self.house = house_objects.HouseObjects(
+                self.world.simulator, self.world.categories,
+                ignore_ids={int(self.world.drone.object.object_id)},
+            )
+            print(f"Objects: {len(self.house.things)} labelled pieces of furniture in the house")
+>>>>>>> Sebastian-branch
         self.drone_config = self.world.config["drone"]
         self.rig = self.world.rig
         self.imu = Imu(seed=7)
@@ -342,6 +385,11 @@ class DroneApp(Examiner):
                     "depth": args.depth,
                     "altitude": args.altitude,
                     "fresh": args.fresh,
+<<<<<<< HEAD
+=======
+                    "objects": args.objects,
+                    "explore": args.explore,
+>>>>>>> Sebastian-branch
                     "use_tilt": not args.no_tilt,
                     "map_localize": getattr(args, "map_localize", False),
                     **({} if args.replica is None else {"replica_live": args.replica == "live"}),
@@ -393,6 +441,21 @@ class DroneApp(Examiner):
 
         if getattr(args, "roam", False):
             self.start_roam()
+<<<<<<< HEAD
+=======
+
+        # Driving itself: the brain picks where to go and the autopilot
+        # follows; turning round on the spot is done here when it asks.
+        self.exploring = bool(getattr(args, "explore", False))
+        self._looked = 0                # the last look-around finished
+        self._turned = 0.0              # how far round the current one is
+        self._done_at = None
+        self._walk_tried = False        # the autopilot tried to go forward this frame
+        self._pushing = 0.0             # seconds spent pushing without moving
+        self._backing = 0.0             # metres still to back off after a bump
+        if self.exploring:
+            self.autopilot = True
+>>>>>>> Sebastian-branch
         self.next_screenshot = args.screenshots or math.inf
         self.running = True
 
@@ -532,6 +595,14 @@ class DroneApp(Examiner):
                 self.screenshot()
                 self.next_screenshot = self.clock + self.args.screenshots
 
+<<<<<<< HEAD
+=======
+        try:
+            self._object_report()
+        except Exception as error:      # a report must never stop the brain saving
+            print(f"(no object report: {error!r})")
+
+>>>>>>> Sebastian-branch
         if self.brain is not None:
             self.brain.close()
 
@@ -724,8 +795,17 @@ class DroneApp(Examiner):
 
         if self.roam is not None:
             self._follow_points(self.roam, dt)
+<<<<<<< HEAD
         elif self.autopilot:
             self._follow_brain_route(dt)
+=======
+        elif self.exploring and self._explore_step(dt):
+            pass
+        elif self.autopilot:
+            self._follow_brain_route(dt)
+            if self.exploring:
+                self._check_bump(dt)
+>>>>>>> Sebastian-branch
 
         if turn:
             self.world.turn(turn)
@@ -733,6 +813,74 @@ class DroneApp(Examiner):
         if walk:
             self.world.walk(walk)
 
+<<<<<<< HEAD
+=======
+    def _explore_step(self, dt):
+        """Exploring: turn round when the brain asks, stop when it is done.
+
+        Returns True if this frame's moving was done here (the turn), False
+        to let the autopilot follow the brain's route as usual.
+        """
+        state = self.brain.state if self.brain else None
+        explore = (state or {}).get("explore")
+        if not explore:
+            return False
+
+        if explore["phase"] == "done":
+            if self._done_at is None:
+                self._done_at = time.monotonic()
+                self.note(f"{explore['message']} Saving and stopping.")
+            elif time.monotonic() - self._done_at > 3.0:
+                self.running = False         # the brain saves the map as it stops
+            return True
+
+        # Backing off after a bump, before anything else
+        if self._backing > 0.0:
+            step = min(self._backing, 0.5 * WALK_SPEED * dt)
+            self.world.walk(-step)
+            self._backing -= step
+            return True
+
+        if explore["phase"] == "look" and explore["look"] != self._looked:
+            step = TURN_SPEED * dt
+            self.world.turn(step)
+            self._turned += step
+            if self._turned >= 2.0 * math.pi:
+                self._looked = explore["look"]
+                self._turned = 0.0
+                self.command("looked", "Looked around.", look=self._looked)
+            return True
+
+        return False
+
+    def _check_bump(self, dt):
+        """Exploring: pushing into something and not moving is a bump.
+
+        The drone's own bumper, in effect: it tried to drive forward and the
+        wheels went nowhere (World.walk's `blocked`, from how far it really
+        got -- what odometry or a bump switch tells a real robot). After
+        0.4 s of it, the brain is told where (just ahead, on its own map) so
+        it marks the spot blocked and picks another goal, and the drone backs
+        off 35 cm so it can turn without scraping the wall.
+        """
+        if not (self._walk_tried and self.world.blocked):
+            self._pushing = 0.0
+            return
+
+        self._pushing += dt
+        if self._pushing < 0.4:
+            return
+
+        self._pushing = 0.0
+        self._backing = 0.35
+        state = self.brain.state if self.brain else None
+        believed = self._believed_now(state["pose"]) if state and "pose" in state else None
+        if believed is not None:
+            (x, y), yaw = believed
+            ahead = [x + 0.3 * math.cos(yaw), y + 0.3 * math.sin(yaw)]
+            self.command("bumped", "Bumped into something; backing off.", xy=ahead)
+
+>>>>>>> Sebastian-branch
     def _follow_points(self, points, dt):
         """Turn toward the next point, then walk to it, like a person would."""
         while points and math.hypot(points[0].x - self.world.drone.floor_position.x,
@@ -766,6 +914,10 @@ class DroneApp(Examiner):
         motion since that frame is added on, as a person's sense of their own
         turning and stepping would.
         """
+<<<<<<< HEAD
+=======
+        self._walk_tried = False
+>>>>>>> Sebastian-branch
         state = self.brain.state if self.brain else None
 
         if not state or "route" not in state or "pose" not in state:
@@ -794,6 +946,10 @@ class DroneApp(Examiner):
         else:
             self.world.turn(0.3 * relative)
             self.world.walk(WALK_SPEED * dt)
+<<<<<<< HEAD
+=======
+            self._walk_tried = True
+>>>>>>> Sebastian-branch
 
     def _believed_now(self, pose):
         """The brain's belief about the wearer, carried forward to now.
@@ -1015,10 +1171,96 @@ class DroneApp(Examiner):
             if self.args.depth == "oracle":
                 pictures["true_depth"] = "true_depth"
 
+<<<<<<< HEAD
+=======
+            # What a perfect detector would report, twice a second (a real
+            # one runs slower than the cameras): only the objects in view.
+            if self.args.objects == "oracle" and self.house is not None and self._sighting_due():
+                with self.watch.part("cameras: objects"):
+                    fields["true_sightings"] = self._sightings(seen)
+
+>>>>>>> Sebastian-branch
             self._pending = (fields, pictures)
 
         self.frame_id += 1
 
+<<<<<<< HEAD
+=======
+    def _sighting_due(self):
+        every = max(1, int(round(self.frame_rate / 2.0)))
+        return self.frame_id % every == 0
+
+    def _sightings(self, seen):
+        """The oracle detector's report for this frame (house_objects.py)."""
+        camera = self.rig.camera(self.rig.stereo_pair[0])
+        width, height = self.rig.resolution("process")
+        found = self.house.sightings(
+            seen["true_position"], seen["true_rotation"],
+            float(camera.hfov), height / float(width), float(self.settings.objects.max_range),
+        )
+        self._note_sighted(seen, found)
+        return found
+
+    def _note_sighted(self, seen, found):
+        """Counts, per object, how often the oracle reported it: for the score at the end."""
+        if not found:
+            return
+        lens = np.asarray(seen["true_position"], dtype=float)
+        rotation = frames.quaternion_matrix(*seen["true_rotation"])
+        for sighting in found:
+            optical = np.asarray(sighting["xyz"], dtype=float)
+            point = lens + rotation @ (frames.C_FROM_HABITAT_CAMERA @ optical)
+            best = min(self.house.things, key=lambda t: float(np.linalg.norm(t.centre - point))
+                       if t.label == sighting["label"] else 1e9)
+            self._sighted[best.object_id] += 1
+
+    def _object_report(self):
+        """At the end: what was moved (in the brain's map coordinates, as the
+        website shows them) and how well the brain's objects match the truth."""
+        if self.world.rearranged:
+            print("Furniture moved for this run (house coordinates):")
+            print(house_objects.describe(self.world.rearranged))
+
+        if self.house is None or self.brain is None or not self.alignment.ready:
+            return
+
+        c, s = math.cos(-self.alignment.yaw), math.sin(-self.alignment.yaw)
+
+        def in_brain_map(habitat):
+            x, y, _ = frames.world_point(habitat)
+            dx, dy = x - self.alignment.offset[0], y - self.alignment.offset[1]
+            return c * dx - s * dy, s * dx + c * dy
+
+        if self.world.rearranged:
+            print("The same changes in this run's map coordinates (compare with the website's Changes):")
+            for op in self.world.rearranged:
+                where = op.get("to", op.get("from"))
+                x, y = in_brain_map(where)
+                print(f"  {op['op']:<7} {op['label']:<18} ({x:6.2f}, {y:6.2f})")
+
+        state = self.brain.state or {}
+        found = [t for t in state.get("things", []) if t.get("confirmed")]
+        truth = [t for t in self.house.things if self._sighted[t.object_id] >= 3]
+        if not truth:
+            return
+
+        matched_truth, matched_found = set(), set()
+        for i, thing in enumerate(found):
+            label = thing["id"].rsplit(" ", 1)[0]
+            x, y = self.alignment.point(thing["xy"])
+            for t in truth:
+                tx, ty, _ = frames.world_point(t.centre)
+                if t.label == label and t.object_id not in matched_truth and math.hypot(tx - x, ty - y) <= 0.5:
+                    matched_truth.add(t.object_id)
+                    matched_found.add(i)
+                    break
+
+        recall = len(matched_truth) / len(truth)
+        precision = len(matched_found) / len(found) if found else 0.0
+        print(f"Objects: the brain trusts {len(found)}; {len(truth)} were in clear view at least 3 times.")
+        print(f"  found {recall:.0%} of them within 0.5 m (recall); {precision:.0%} of what it trusts is real (precision)")
+
+>>>>>>> Sebastian-branch
     def _continue_frame(self, rest=False):
         """Draw the next picture of the frame (all the rest if `rest`); send
         the frame when the last is done."""

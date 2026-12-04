@@ -36,11 +36,14 @@ Go to http://127.0.0.1:8000 and you should see the login page. Log in with the d
 ## What's in here
 
 - `main.py` is the backend (the endpoints and the database queries)
-- `static/index.html` is the dashboard (drones, what changed, simulations)
+- `static/index.html` is the admin view (simulations, drones, scans and changes), one section at a time from the side menu
+- `static/user.html` is the user view: what a drone owner would see (see "The user view" below)
+- `user_view.py` the user view's backend: the hard-coded SSID and the simulated drone readings
 - `static/login.html` is the login page (log in, forgot email, forgot password, make an account)
 - `static/reset.html` is the page for choosing a new password
 - `mailer.py` sends the reset email (only when the email settings below are set)
 - `test_app.py` has the automated checks (login, per-user data, lockout, password reset, reset email, simulations side by side)
+- `test_user_view.py` checks the user view: connecting, and that the readings behave
 - `simulations.py` starts the simulation scripts for the Run buttons on the page
 - `virtual_screen.py` the invisible screen that lets the page show the simulation window
 - `requirements.txt` is what pip installs
@@ -84,6 +87,7 @@ It should end with `OK`. The tests use a temporary database (your `delta.db` is 
 ## Endpoints
 
 - `/` the login page (`/login` is the same page)
+<<<<<<< HEAD
 - `/dashboard` the main page (needs a login, otherwise it sends you back to `/`)
 - `/api/health` just checks the backend is up
 - `/api/drones` your drones (needs a login)
@@ -92,6 +96,21 @@ It should end with `OK`. The tests use a temporary database (your `delta.db` is 
 - `/api/sessions/{id}/map` the picture of the map a saved DELTA run made (needs a login, 404 if it's not your scan or it has no picture; the demo scans have none)
 - `/api/simulations` the simulations the page can run (all the simulation endpoints need a login too)
 - `POST /api/simulations/{id}/start?where=browser|server` runs one (`delta`, `twin-flight`, `twin-play`, `open-environment`, `brain-checks`, `drone-tests`, `check-setup`)
+=======
+- `/dashboard` the admin view (needs a login, otherwise it sends you back to `/`)
+- `/user` the user view (same rule)
+- `/api/user/drone` your drone as the user view shows it: connection, battery, charging, active, signal, room (needs a login)
+- `POST /api/user/connect` with `{"ssid": ...}` connects to the drone (400 empty, 404 wrong SSID)
+- `POST /api/user/disconnect` and `POST /api/user/reconnect` disconnect from it and connect again
+- `/api/health` just checks the backend is up
+- `/api/drones` your drones (needs a login)
+- `/api/sessions` your scans, newest first, with how many changes, objects, maps and map pictures each has, and which earlier scan it was compared with and whether the two maps lined up (needs a login)
+- `/api/sessions/{id}/changes` what moved, appeared, or disappeared in that scan compared to the one before it (needs a login, 404 if it's not your scan). For scans saved from a DELTA run these come from comparing its map with your previous saved map when the run is saved (see `database/import_run.py`); your first saved scan is the baseline and has none
+- `/api/sessions/{id}/objects` the objects that scan remembered: label, position on its map, confidence (needs a login, 404 if it's not your scan)
+- `/api/sessions/{id}/map` the picture of the map a saved DELTA run made (needs a login, 404 if it's not your scan or it has no picture; the demo scans have none)
+- `/api/simulations` the simulations the page can run (all the simulation endpoints need a login too)
+- `POST /api/simulations/{id}/start?where=browser|server` runs one (`delta`, `delta-explore`, `twin-flight`, `twin-play`, `open-environment`, `brain-checks`, `drone-tests`, `check-setup`)
+>>>>>>> Sebastian-branch
 - `/api/simulations/run/picture?number=N` the physics twin's flight plot, for your own run
 - `POST /api/simulations/stop` stops your running one (only yours: each login session has its own)
 - `/api/simulations/run` your current or last run: status, exit code and output
@@ -103,6 +122,20 @@ It should end with `OK`. The tests use a temporary database (your `delta.db` is 
 - `POST /api/reset-password` sets a new password from a reset link (400 if the link is bad or expired, or the passwords don't match or are too short)
 - `POST /api/register` makes an account (400 not filled out / not valid, 409 already taken, 500 server error)
 
+<<<<<<< HEAD
+=======
+## The user view
+
+The admin view (`/dashboard`) is for the team. The **User view** button opens `/user`, a proof of concept of what a customer would see if DELTA were a product. Each page says which one it is in its top bar: the admin view is dark with an amber "Admin view" tag, the user view is light with a teal "User view" tag.
+
+- **Connecting:** type the drone's SSID: **`DELTA-4F2A`** (`DEMO_SSID` in `user_view.py`). It's hard coded like everything else here. The page says it pairs the drone to your account, as the real product would, but nothing is read from or written to the database. Any other SSID gets "No drone uses that SSID".
+- **The readings are simulated** in `user_view.py`, hard coded but changing in ways that make sense:
+  - **battery** drains about 1% every 15 s while one of your simulations is running (the drone is "active"), and charges on its dock otherwise, with a charging bolt
+  - **connection** wavers; below 40% it shows "Weak connection", and in flight it can drop for a few seconds and come back by itself
+  - **location** is a room on a floor plan of the house. In flight the drone moves room to room through the hallway; afterwards it goes back to its dock
+- It all lives in memory, so restarting the server disconnects everyone.
+
+>>>>>>> Sebastian-branch
 ## Running the simulations from the page
 
 The Simulations section on the page has a Run button for each of these (the list is `SIMULATIONS` in `simulations.py`):
@@ -110,12 +143,25 @@ The Simulations section on the page has a Run button for each of these (the list
 - **DELTA** -- the **"(new)"** buttons on the *Drive the drone* row -- runs `run_drone.sh --run web-<slot> --port <port> --fresh --depth oracle` in `../simulation`: the drone and its brain, the map, the rooms and the 3D replica, as you drive. Two buttons:
   - **Run in browser** shows the window on the page, and your keyboard and mouse control it. Click inside it first.
   - **Run on server** opens it on the server's own monitor instead.
+<<<<<<< HEAD
   Stop shuts it down as Esc would: the brain saves its map first (it gets 45 seconds).
   When the run ends, the website saves that map to your account as a new scan (`database/import_run.py`). It finds the map files (DELTA writes them to `memory/<scene number>/rtabmap/`, and the earlier run's `rtabmap.previous` is skipped) and copies them into `database/saved_runs/` (not in git), because the next run in the same slot wipes the folder, and draws a picture of the map. The picture shows under *What changed* when you pick that scan. The Output box says `Map saved to your account as scan N.`, or why it couldn't. It saves under whoever started the run, even if they logged out to stop it. Objects and changes aren't saved yet, because the simulation doesn't produce them yet.
 - **Physics twin: scripted flight** runs `python -m twin.fly twin/flights/hover.json` in `../physical-drone`. When it lands, the page shows the hover time, the energy used, each step, and the flight plot.
 - **Physics twin: fly it yourself** runs `python -m twin.play`. Same two buttons as DELTA.
 - **Brain checks** runs `tests/test_brain.py`: the brain's 21 checks, including that it cannot cheat.
 - **The first demo** -- the plain buttons on the *Drive the drone* row, without "(new)" -- runs `demo/open_environment.py`: drive the drone next to the true layout, no brain.
+=======
+  Stop shuts it down as Esc would: the brain saves its map first (it gets 90 seconds; a brain still running after that is stopped by the website once it has had time to save).
+  When the run ends, the website saves that map to your account as a new scan (`database/import_run.py`). It finds the map files (DELTA writes them to `memory/<scene number>/rtabmap/`, and the earlier run's `rtabmap.previous` is skipped) and copies them into `database/saved_runs/` (not in git), because the next run in the same slot wipes the folder, and draws a picture of the map. The picture shows under *What changed* when you pick that scan. The Output box says `Map saved to your account as scan N.`, or why it couldn't. It saves under whoever started the run, even if they logged out to stop it. This one is driven by hand and keeps no objects, as before.
+- **DELTA: scan for changes (drives itself)** runs the same with `--objects oracle --explore`. Nobody drives: the brain picks the nearest edge of what it hasn't seen (`simulation/delta/brain/explore.py`), the drone drives there and turns a full circle to look round, and so on until there is nothing left it can reach (or 12 minutes). Then it stops by itself and the scan is saved, with the objects it trusted (`objects.json`, one row each in ObjectRecord, listed under the scan's changes).
+  - The first time you run it, the house is as it is. That scan is the baseline.
+  - Every time after, `--rearrange random` is added: two pieces of furniture are moved, one is taken away and one is added before it starts (the Output box lists them, and at the end where they are on the map). And it starts from your last scan's memory instead of from nothing: the website puts that scan's whole brain memory (map, RTAB-Map database, objects, the spots it turned round at) back into the run's folder and leaves out `--fresh`. The drone turns on the spot until it recognises the house on the old map (30 s at most; after that it starts a new map), goes back to every spot it looked round at last time and looks round again, then explores whatever is still unseen. The scan is compared with your last scan of this kind, and the Scans page lists what moved, appeared and disappeared, object by object. Something is only called gone if this run looked at where it was, and only called new if the last run looked at where it is now.
+- **Physics twin: scripted flight** runs `python -m twin.fly twin/flights/hover.json` in `../physical-drone`. When it lands, the page shows the hover time, the energy used, each step, and the flight plot.
+- **Physics twin: fly it yourself** runs `python -m twin.play`. Same two buttons as DELTA.
+- **Brain checks** runs `tests/test_brain.py`: the brain's 35 checks, including that it cannot cheat.
+- **The first demo** -- the plain buttons on the *Drive the drone* row, without "(new)" -- runs `demo/open_environment.py`: drive the drone next to the true layout, no brain.
+- **Object checks** runs `tests/test_objects.py`: the object detector and the furniture moving, in the house.
+>>>>>>> Sebastian-branch
 - **Drone tests** runs `tests/test_drone.py`.
 - **Check setup** runs `config/check_setup.py`.
 

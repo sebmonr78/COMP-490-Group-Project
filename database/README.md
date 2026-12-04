@@ -91,6 +91,7 @@ I tried to keep the SQL standard so this is easier (plain SQL, CHECK constraints
 
 ## Still to do
 
-- save objects from a run (the simulation doesn't produce them yet, it's item 7 of its ROADMAP)
-- the changes we save now come from comparing two maps, not from the simulation noticing things. They only show where a spot went from free floor to solid or back (`object_id` is empty, and the description says something like "Something appeared here, about 0.6 x 0.4 m"). The sizes at the top of `import_run.py` (smallest change, how far the two starting spots can be apart) are first guesses and need checking against real runs
+- objects come from the simulation's oracle detector for now (HSSD's own labels, for what the camera really sees); YOLOE goes in its place later and nothing here changes
+- changes are found two ways when a run is saved: object by object from `objects.json` (moved / appeared / disappeared, `object_id` set), and from comparing the two maps for anything else (`object_id` empty, "Something appeared here, about 0.6 x 0.4 m"). A map change where an object change already is is left out. The sizes at the top of `import_run.py` (same place within 0.5 m, smallest map change, how far the two starting spots can be apart) are first guesses and need checking against real runs
+- a scan with objects also keeps the brain's whole memory in `saved_runs/session-N/memory/` (the RTAB-Map database is the big part, and it grows with every scan started from the last), so the next self-driving run can start from it (`restore_last_scan()`). Nothing deletes old ones yet
 - the RGB and depth frames still have nowhere to be saved (only map files go in `saved_runs/` so far)
