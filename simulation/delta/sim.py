@@ -597,7 +597,11 @@ class World:
     """
 
     def __init__(self, stage="process", true_depth=False,
-                 viewer_size=(800, 540), viewer_hfov=80.0):
+                 viewer_size=(800, 540), viewer_hfov=80.0, rearrange=None):
+        """`rearrange`: a seed to move some furniture before the run starts
+        (house_objects.py), so the run has something to find changed; None
+        leaves the house as HSSD made it. The changes are in `rearranged`."""
+        from delta import house_objects
         from delta.drone import Drone, find_spot_near
 
         self.config = load_project_config()
@@ -624,13 +628,38 @@ class World:
         load_or_generate_navmesh(self.simulator, navmesh_file, self.config["drone"])
 
         self.pathfinder = self.simulator.pathfinder
+        self.categories = house_objects.load_categories(root)
+
+        # Where the drone starts is worked out on the house as HSSD made it,
+        # before anything is moved, so a rearranged run starts in exactly the
+        # same spot as the others and its map lines up with theirs.
+        start = self.start_position()
+        spot = find_spot_near(self.pathfinder, start)
+        self.rearranged = []
+
+        if rearrange is not None:
+            self.rearranged = house_objects.plan_rearrangement(
+                self.simulator, self.pathfinder, self.random_floor_point,
+                floor_y=float(start[1]), keep_clear=[list(start), list(spot)],
+                categories=self.categories, seed=int(rearrange),
+                floor_island=self.floor_island,
+            )
+            house_objects.apply_ops(self.simulator, self.rearranged)
+
+            # The drone must drive round the furniture where it is now. Built
+            # in memory only: the saved navmesh stays the untouched house's.
+            if self.rearranged:
+                self.simulator.recompute_navmesh(self.pathfinder, navmesh_settings_for(self.config["drone"]))
+                if hasattr(self, "_floor_island"):
+                    del self._floor_island      # the islands were numbered afresh
+
+            print(f"Rearranged the house (seed {rearrange}):")
+            print(house_objects.describe(self.rearranged) or "  nothing could be moved")
 
         self.drone = Drone(
             self.simulator, diameter=float(self.config["drone"]["diameter"])
         )
-        self.drone.place_at(
-            find_spot_near(self.pathfinder, self.start_position())
-        )
+        self.drone.place_at(spot)
 
         self.viewer_node = self.simulator.agents[SPECTATOR].scene_node
         self.blocked = False

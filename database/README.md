@@ -28,7 +28,7 @@ If you mess up the database and want a fresh one, run `python3 create_db.py --re
 - `create_db.py` - builds `delta.db` from `schema.sql`
 - `seed.py` - the fake sample data
 - `passwords.py` - hashing and checking login passwords (PBKDF2, built into Python)
-- `import_run.py` - saves a finished DELTA run as a new scan: a session, its files, the map's info, and a picture of the map. Standard library only. The copied files go in `saved_runs/` (not in git)
+- `import_run.py` - saves a finished DELTA run as a new scan: a session, its files, the map's info, a picture of the map, and what changed since your previous scan. Standard library only. The copied files go in `saved_runs/` (not in git). Scans saved before the comparing existed can be compared afterwards with `python import_run.py compare` (add `--redo` to work them all out again, for example after changing the sizes at the top of the file). Run it from the `database` folder
 - `test_db.py` - the tests
 - `test_import_run.py` - the tests for `import_run.py`
 
@@ -91,5 +91,7 @@ I tried to keep the SQL standard so this is easier (plain SQL, CHECK constraints
 
 ## Still to do
 
-- save objects and changes from a run (the simulation doesn't produce them yet)
+- objects come from the simulation's oracle detector for now (HSSD's own labels, for what the camera really sees); YOLOE goes in its place later and nothing here changes
+- changes are found two ways when a run is saved: object by object from `objects.json` (moved / appeared / disappeared, `object_id` set), and from comparing the two maps for anything else (`object_id` empty, "Something appeared here, about 0.6 x 0.4 m"). A map change where an object change already is is left out. The sizes at the top of `import_run.py` (same place within 0.5 m, smallest map change, how far the two starting spots can be apart) are first guesses and need checking against real runs
+- a scan with objects also keeps the brain's whole memory in `saved_runs/session-N/memory/` (the RTAB-Map database is the big part, and it grows with every scan started from the last), so the next self-driving run can start from it (`restore_last_scan()`). Nothing deletes old ones yet
 - the RGB and depth frames still have nowhere to be saved (only map files go in `saved_runs/` so far)

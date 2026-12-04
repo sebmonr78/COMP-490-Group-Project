@@ -56,6 +56,11 @@ class StereoFrame:
     true_depth: Optional[np.ndarray] = None
     true_altitude: Optional[float] = None
 
+    # ORACLE, simulation only (--objects oracle): what a perfect detector
+    # would report this frame -- each {"label", "xyz" in the left camera's
+    # optical frame, "size"} -- for objects the camera can really see.
+    true_sightings: Optional[list] = None
+
     @property
     def size(self):
         """(width, height)."""
@@ -86,4 +91,5 @@ def from_message(message):
         true_pose=true_pose,
         true_depth=arrays.get("true_depth"),
         true_altitude=fields.get("true_altitude"),
+        true_sightings=fields.get("true_sightings"),
     )

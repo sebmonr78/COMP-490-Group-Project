@@ -47,7 +47,9 @@ from delta.brain import (
     height as height_module,
     localize,
     map_localize,
+    explore as explore_module,
     navmap,
+    objects as objects_module,
     occupancy,
     planner,
     rectify,
@@ -175,6 +177,20 @@ class Brain:
 
         # The place in 3D and colour (replica.py), built on its own thread.
         self.replica = replica_module.Replica(settings.replica)
+
+        # What it has seen, and where (objects.py). Sightings arrive with the
+        # frames -- from the sim's oracle detector for now (--objects oracle),
+        # from YOLOE later -- and wait until localization has placed their
+        # frame. None: this run tracks no objects, and saves no objects.json.
+        self.objects_source = hello.get("objects", "none")
+        self.objects = (objects_module.ObjectMemory(settings.objects)
+                        if self.objects_source != "none" else None)
+        self._sightings = deque(maxlen=300)
+
+        # Driving itself (explore.py, the window's --explore): where to go
+        # next to see what it has not. None: it goes where it is driven.
+        self.explorer = (explore_module.Explorer(settings.exploration)
+                         if hello.get("explore") else None)
         self._replica_jobs = queue.Queue()
         self._chores = queue.Queue()        # slow occasional jobs (_do_chores)
         self._chores_waiting = set()        # ...and which kinds are queued or running
@@ -294,6 +310,14 @@ class Brain:
         if self.pose_source == "rtabmap":
             self.saved_root_map = meta.get("root_map", 0)
 
+        # Exploring again: go back to where the last scan turned round
+        explored = self.memory_dir / "explore.json"
+        if self.explorer is not None and explored.exists():
+            try:
+                self.explorer.revisit = [tuple(p) for p in json.loads(explored.read_text())["looks"]]
+            except (ValueError, KeyError, TypeError):
+                self.explorer.revisit = []
+
         self.status(
             f"Remembered a map from {meta.get('saved', 'last time')}; "
             "looking for somewhere I recognise."
@@ -333,6 +357,22 @@ class Brain:
         if grid is not None:
             grid.save(self.memory_dir / "grid.npz")
 
+        # Where it turned round: the next scan from this memory goes back there
+        if self.explorer is not None:
+            partial = self.memory_dir / "explore.json.partial"
+            partial.write_text(json.dumps(self.explorer.saved()))
+            partial.replace(self.memory_dir / "explore.json")
+
+        # The objects seen, and where it looked from: what the website
+        # compares with the last run to say what moved (import_run.py).
+        if self.objects is not None:
+            self.objects.save(
+                self.memory_dir / "objects.json",
+                dict(self.localizer.node_poses),
+                {"hfov": float(self.rig.camera(self.rig.stereo_pair[0]).hfov),
+                 "max_range": float(self.settings.objects.max_range)},
+            )
+
         with self.lock:
             latest = self.localizer.fixes.latest
 
@@ -358,7 +398,11 @@ class Brain:
 
     def run(self):
         """Serve the sim until it disconnects, then save and stop."""
-        for loop in (self._perceive, self._publish, self._build_replica, self._do_chores):
+        loops = [self._perceive, self._publish, self._build_replica, self._do_chores]
+        if self.explorer is not None:
+            loops.append(self._explore)
+
+        for loop in loops:
             threading.Thread(
                 target=self._guarded(loop), daemon=True, name=loop.__name__
             ).start()
@@ -429,6 +473,9 @@ class Brain:
 
         self.localizer.submit(frame, pair)
         self.latest.put(frame.id, (frame, pair))
+
+        if self.objects is not None and frame.true_sightings:
+            self._sightings.append((frame.id, frame.true_sightings))
         self.last_stamp = frame.stamp
         self.rates["frames"].tick()
 
@@ -440,6 +487,10 @@ class Brain:
         elif name == "clear":
             with self.lock:
                 self.route = None
+        elif name == "looked" and self.explorer is not None:
+            self.explorer.looked(fields.get("look", 0))
+        elif name == "bumped" and self.explorer is not None:
+            self.explorer.bumped(fields["xy"])
         elif name == "save":
             self.save()
             self.status("Map saved.")
@@ -493,6 +544,9 @@ class Brain:
         if waited > float(self.settings.localization.relocalize_within):
             self.saved_root_map = None
             self.epoch += 1
+
+            if self.explorer is not None:
+                self.explorer.forget_revisits()
 
             # Kept, not deleted: RTAB-Map may still recognise it later.
             for name in ("grid.npz", "meta.json"):
@@ -730,6 +784,42 @@ class Brain:
     # Planning on the map the drone built
     # -----------------------------------------------------------------
 
+    def _explore(self):
+        """Exploring on its own: twice a second, decide where to go (explore.py).
+
+        On its own thread: choosing a goal plans routes on the whole map,
+        which can take a second, and the window's picture must not wait.
+        """
+        last_message = None
+
+        while self.running:
+            time.sleep(0.5)
+
+            if self.saved_root_map is not None:
+                self.explorer.wait_for_map()
+                continue
+
+            fix = self.localizer.fixes.latest
+            if fix is None or fix.pose is None:
+                continue
+
+            body, _ = self._body(fix.pose)
+            with self.lock:
+                grid = self.grid
+
+            points = self.explorer.step(grid, self.settings.navigation, body,
+                                        float(self.settings.drone.radius))
+
+            if points is not None:
+                with self.lock:
+                    self.route = (Route(points=points, target=tuple(points[-1]), label="exploring")
+                                  if points else None)
+
+            message = self.explorer.report()["message"]
+            if message != last_message:
+                self.status(message)
+                last_message = message
+
     def _plan(self, target_xy, label):
         with self.lock:
             if self.grid is None:
@@ -803,6 +893,7 @@ class Brain:
                     self._chore("save")
 
             self._measure_resources()
+            self._remember_objects()
             started = time.monotonic()
             fields, arrays = self._snapshot()
 
@@ -812,6 +903,35 @@ class Brain:
                 self._send_replica()
             except Closed:
                 return
+
+    def _remember_objects(self):
+        """Takes in the sightings whose frames localization has placed.
+
+        A frame is placed a moment after it arrives (RTAB-Map runs on its own
+        thread), so sightings wait here in arrival order. One whose frame was
+        never placed -- RTAB-Map lost track -- is dropped once later frames
+        have been. Nothing is added while an old saved map has not been
+        recognised yet: until then the poses are in a different frame.
+        """
+        if self.objects is None:
+            return
+
+        latest = self.localizer.fixes.latest
+
+        while self._sightings:
+            frame_id, sightings = self._sightings[0]
+            fix = self.localizer.fix(frame_id, timeout=0.0)
+
+            if fix is None:
+                if latest is not None and latest.frame > frame_id + 20:
+                    self._sightings.popleft()
+                    continue
+                break
+
+            self._sightings.popleft()
+
+            if fix.ok and fix.pose is not None and self.saved_root_map is None:
+                self.objects.add(sightings, fix, dict(self.localizer.node_poses))
 
     def _send_replica(self):
         """The replica, on its own and only now and then: it runs to a few
@@ -990,6 +1110,14 @@ class Brain:
 
         if self._rooms is not None:
             fields["rooms"], arrays["rooms"] = self._rooms
+
+        # Exploring: what the window is to do (turn round, follow, stop)
+        if self.explorer is not None:
+            fields["explore"] = self.explorer.report()
+
+        # The objects, as the window's map draws them (dots, names once well seen)
+        if self.objects is not None:
+            fields["things"] = self.objects.things(dict(self.localizer.node_poses))
 
         fields["stats"] = {
             "rates": {name: round(rate.value, 1) for name, rate in self.rates.items()},

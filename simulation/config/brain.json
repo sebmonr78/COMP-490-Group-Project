@@ -7,9 +7,10 @@
   "navmesh, so they are measurements rather than guesses -- except the ones",
   "under `drone`, which are this robot's own.",
   "",
-  "Sections the glasses had and DELTA does not: detection (YOLOE), objects",
-  "(object memory), hazard (the blind-wearer beeps), guidance, speech and",
-  "language (Piper and Gemma). DELTA maps; it does not talk to anybody."
+  "Sections the glasses had and DELTA does not: detection (YOLOE, not yet:",
+  "objects are sighted by the sim's oracle detector for now), hazard (the",
+  "blind-wearer beeps), guidance, speech and language (Piper and Gemma).",
+  "DELTA maps and remembers objects; it does not talk to anybody."
  ],
  "link": {
   "host": "127.0.0.1",
@@ -223,6 +224,57 @@
    1.3
   ],
   "replan_every": 2.0
+ },
+ "exploration": {
+  "min_frontier": 0.5,
+  "reach": 0.4,
+  "give_up_after": 20,
+  "avoid_radius": 1.0,
+  "candidates": 4,
+  "max_minutes": 12,
+  "look_spacing": 2.5,
+  "clearance": 0.28,
+  "replan_seconds": 3.0,
+  "prefer_long": 1.0,
+  "bump_radius": 0.25,
+  "_about": [
+   "Driving itself (explore.py, --explore). It goes to the nearest edge of",
+   "what it has seen (a frontier at least min_frontier metres long), counts",
+   "it reached within reach metres, gives a goal up after give_up_after",
+   "seconds without getting closer, never retries within avoid_radius metres",
+   "of a goal reached or given up, plans to the nearest `candidates` goals",
+   "each time, and stops after max_minutes whatever is left.",
+   "It turns round only where it has not within look_spacing metres, keeps",
+   "clearance metres from anything solid (driving by hand uses navigation's),",
+   "plans the route again every replan_seconds as the map grows, counts a metre",
+   "of frontier as prefer_long metres nearer, and marks bump_radius metres",
+   "round a bump as blocked."
+  ]
+ },
+ "objects": {
+  "match_radius": 0.6,
+  "_match_radius": [
+   "Metres. A sighting this close to a remembered object of the same class",
+   "(plus half the object's width) is that object seen again, not a new one."
+  ],
+  "confirm_sightings": 3,
+  "confirm_spread": 0.3,
+  "_confirm": [
+   "An object is trusted -- drawn, saved, compared between runs -- only after",
+   "this many sightings from places at least confirm_spread metres apart, so",
+   "one bad sighting never becomes furniture (ROADMAP 7)."
+  ],
+  "max_range": 5.0,
+  "_max_range": [
+   "Metres. Sightings further than this are not trusted; the sim's oracle",
+   "detector reports nothing beyond it, as a real detector's depth would not."
+  ],
+  "view_spacing": 0.5,
+  "view_turn": 30,
+  "_views": [
+   "Where the drone looked from is kept every view_spacing metres or view_turn",
+   "degrees. The website uses them to tell 'it is gone' from 'never looked'."
+  ]
  },
  "memory": {
   "directory": "outputs/memory",
