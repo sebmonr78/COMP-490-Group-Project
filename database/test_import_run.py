@@ -530,5 +530,206 @@ class ComparingMaps(unittest.TestCase):
         self.assertFalse(import_run.maps_line_up((0.05, -10, -7.5), (0.1, -10, -7.5)))
 
 
+# ---------------------------------------------------------------------
+# Objects: objects.json saved as ObjectRecord rows, and compared between scans
+# ---------------------------------------------------------------------
+
+# A 10 x 10 m room: 100 x 100 cells of 10 cm from (0, 0), all seen free floor,
+# with walls round the edge.
+ROOM = 100
+
+
+def room_layer(blocks=()):
+    """The room's solid layer; `blocks` are (x0, y0, x1, y1) in metres made solid."""
+    cells = [-1.0] * (ROOM * ROOM)
+    for i in range(ROOM):
+        for row, column in ((0, i), (ROOM - 1, i), (i, 0), (i, ROOM - 1)):
+            cells[row * ROOM + column] = 2.0
+    for x0, y0, x1, y1 in blocks:
+        for row in range(int(y0 * 10), int(y1 * 10)):
+            for column in range(int(x0 * 10), int(x1 * 10)):
+                cells[row * ROOM + column] = 2.0
+    return cells
+
+
+def write_room(folder, objects, views, blocks=()):
+    """A run folder with the room's map and an objects.json."""
+    folder.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(folder / "grid.npz", "w") as archive:
+        archive.writestr("resolution.npy", npy([0.1]))
+        archive.writestr("origin.npy", npy([0.0, 0.0]))
+        archive.writestr("solid_layer.npy", npy(room_layer(blocks), (ROOM, ROOM), "<f4"))
+    import json
+    (folder / "objects.json").write_text(json.dumps({
+        "objects": [{"label": label, "x": x, "y": y, "z": 0.4, "size": [0.6, 0.9, 0.6], "sightings": 5}
+                    for label, x, y in objects],
+        "views": views,
+        "camera": {"hfov": 90.0, "max_range": 5.0},
+    }))
+
+
+# Looking round the whole room from its middle: every spot within 5 m is seen.
+EVERYWHERE = [[5.0, 5.0, a * 0.785398] for a in range(8)]
+
+
+class ComparingObjects(unittest.TestCase):
+    """What moved, appeared and disappeared, object by object."""
+
+    def setUp(self):
+        self.folder = Path(tempfile.mkdtemp())
+        self.conn = db.init_db(self.folder / "test.db")
+        seed.seed(self.conn)
+        self.memory = self.folder / "memory"
+        self.saved = self.folder / "saved_runs"
+        self.demo_id = self.conn.execute(
+            "SELECT user_id FROM User WHERE email = 'demo@example.com'").fetchone()["user_id"]
+
+    def tearDown(self):
+        self.conn.close()
+        shutil.rmtree(self.folder, ignore_errors=True)
+
+    def save(self, objects, views=EVERYWHERE, blocks=()):
+        shutil.rmtree(self.memory, ignore_errors=True)
+        write_room(self.memory, objects, views, blocks)
+        return import_run.import_run(self.demo_id, self.memory, db.now(), db.now(),
+                                     conn=self.conn, saved_dir=self.saved)
+
+    def changes(self, session_id):
+        return [(row["change_type"], row["label"])
+                for row in self.conn.execute(
+                    "SELECT c.change_type, o.label FROM ChangeRecord c "
+                    "LEFT JOIN ObjectRecord o ON o.object_id = c.object_id "
+                    "WHERE c.current_session_id = ? ORDER BY c.change_id", (session_id,))]
+
+    def test_each_trusted_object_is_saved_with_its_scan(self):
+        session = self.save([("chair", 3.0, 3.0), ("couch", 7.0, 6.0)])
+        rows = self.conn.execute("SELECT label, x, y FROM ObjectRecord WHERE session_id = ? "
+                                 "ORDER BY object_id", (session,)).fetchall()
+        self.assertEqual([(r["label"], r["x"], r["y"]) for r in rows],
+                         [("chair", 3.0, 3.0), ("couch", 7.0, 6.0)])
+        self.assertTrue((self.saved / f"session-{session}" / "objects.json").is_file())
+
+    def test_nothing_moved_means_no_changes(self):
+        self.save([("chair", 3.0, 3.0), ("couch", 7.0, 6.0)])
+        second = self.save([("chair", 3.1, 2.9), ("couch", 7.0, 6.2)])
+        self.assertEqual(self.changes(second), [])
+
+    def test_a_moved_object_is_one_move_not_a_gone_and_a_new(self):
+        self.save([("chair", 3.0, 3.0), ("couch", 7.0, 6.0)])
+        second = self.save([("chair", 6.0, 2.0), ("couch", 7.0, 6.0)])
+        self.assertEqual(self.changes(second), [("moved", "chair")])
+        row = self.conn.execute("SELECT description, x, y FROM ChangeRecord "
+                                "WHERE current_session_id = ?", (second,)).fetchone()
+        self.assertIn("Moved 3.2 m", row["description"])
+        self.assertEqual((row["x"], row["y"]), (6.0, 2.0))
+
+    def test_two_chairs_that_stayed_are_not_taken_for_a_swap(self):
+        self.save([("chair", 3.0, 3.0), ("chair", 4.0, 3.0)])
+        second = self.save([("chair", 4.05, 3.0), ("chair", 3.0, 3.05)])
+        self.assertEqual(self.changes(second), [])
+
+    def test_a_removed_object_that_was_looked_for_disappeared(self):
+        first = self.save([("chair", 3.0, 3.0), ("plant", 8.0, 8.0)])
+        second = self.save([("chair", 3.0, 3.0)])
+        self.assertEqual(self.changes(second), [("disappeared", "plant")])
+        tied = self.conn.execute("SELECT o.session_id FROM ChangeRecord c JOIN ObjectRecord o "
+                                 "ON o.object_id = c.object_id WHERE c.current_session_id = ?",
+                                 (second,)).fetchone()
+        self.assertEqual(tied["session_id"], first, "a gone object is tied to the scan it was in")
+
+    def test_a_spot_not_looked_at_this_time_is_not_called_empty(self):
+        self.save([("chair", 3.0, 3.0), ("plant", 8.0, 8.0)])
+        facing_away = [[5.0, 5.0, 3.93]]           # looking south-west, at the chair only
+        second = self.save([("chair", 3.0, 3.0)], views=facing_away)
+        self.assertEqual(self.changes(second), [])
+
+    def test_a_spot_behind_a_wall_is_not_called_empty(self):
+        wall = [(6.5, 2.0, 6.8, 8.0)]               # between the middle and the plant
+        self.save([("chair", 3.0, 3.0), ("plant", 8.0, 5.0)], blocks=wall)
+        second = self.save([("chair", 3.0, 3.0)], blocks=wall)
+        self.assertEqual(self.changes(second), [])
+
+    def test_a_new_object_where_the_last_scan_looked_appeared(self):
+        self.save([("chair", 3.0, 3.0)])
+        second = self.save([("chair", 3.0, 3.0), ("trashcan", 6.0, 7.0)])
+        self.assertEqual(self.changes(second), [("appeared", "trashcan")])
+
+    def test_a_new_object_where_the_last_scan_never_looked_is_not_new(self):
+        self.save([("chair", 3.0, 3.0)], views=[[5.0, 5.0, 3.93]])
+        second = self.save([("chair", 3.0, 3.0), ("trashcan", 8.0, 8.0)])
+        self.assertEqual(self.changes(second), [])
+
+    def test_a_map_change_where_an_object_moved_is_not_listed_twice(self):
+        self.save([("couch", 3.0, 3.0)], blocks=[(2.5, 2.6, 3.5, 3.4)])
+        second = self.save([("couch", 7.0, 3.0)], blocks=[(6.5, 2.6, 7.5, 3.4)])
+        self.assertEqual(self.changes(second), [("moved", "couch")])
+
+    def test_an_object_scan_is_compared_with_the_last_object_scan(self):
+        first = self.save([("chair", 3.0, 3.0)])
+        self.assertTrue(import_run.has_object_scan(self.demo_id, conn=self.conn, saved_dir=self.saved))
+        (self.memory / "objects.json").unlink()        # a scan driven by hand, no objects
+        import_run.import_run(self.demo_id, self.memory, db.now(), db.now(),
+                              conn=self.conn, saved_dir=self.saved)
+        third = self.save([("chair", 6.0, 3.0)])
+        compared = self.conn.execute("SELECT DISTINCT previous_session_id FROM ChangeRecord "
+                                     "WHERE current_session_id = ?", (third,)).fetchall()
+        self.assertEqual([row[0] for row in compared], [first])
+        self.assertEqual(self.changes(third), [("moved", "chair")])
+
+    def test_no_object_scan_yet_means_the_next_is_the_baseline(self):
+        self.assertFalse(import_run.has_object_scan(self.demo_id, conn=self.conn, saved_dir=self.saved))
+
+    def test_the_brains_memory_is_kept_and_put_back_for_the_next_run(self):
+        shutil.rmtree(self.memory, ignore_errors=True)
+        brain = self.memory / "102816036" / "rtabmap"
+        write_room(brain, [("chair", 3.0, 3.0)], EVERYWHERE)
+        (brain / "rtabmap.db").write_bytes(b"rtabmap")
+        (brain / "meta.json").write_text("{}")
+        (brain / "explore.json").write_text('{"looks": [[5, 5]]}')
+        (brain / "rtabmap.log").write_text("noise")
+        first = import_run.import_run(self.demo_id, self.memory, db.now(), db.now(),
+                                      conn=self.conn, saved_dir=self.saved)
+        kept = self.saved / f"session-{first}" / "memory" / "102816036" / "rtabmap"
+        self.assertEqual(sorted(p.name for p in kept.iterdir()),
+                         ["explore.json", "grid.npz", "meta.json", "objects.json", "rtabmap.db"])
+
+        run = self.folder / "next-run" / "memory"
+        (run / "someone-elses").mkdir(parents=True)
+        restored = import_run.restore_last_scan(self.demo_id, run, conn=self.conn, saved_dir=self.saved)
+        self.assertEqual(restored, first)
+        self.assertEqual((run / "102816036" / "rtabmap" / "rtabmap.db").read_bytes(), b"rtabmap")
+        self.assertFalse((run / "someone-elses").exists())
+        self.assertEqual(import_run.find_map_folder(run), run / "102816036" / "rtabmap")
+
+    def test_nothing_to_put_back_means_a_fresh_start(self):
+        self.save([("chair", 3.0, 3.0)])                # no meta.json: no brain memory kept
+        run = self.folder / "next-run" / "memory"
+        self.assertIsNone(import_run.restore_last_scan(self.demo_id, run, conn=self.conn,
+                                                       saved_dir=self.saved))
+
+    def test_runs_without_objects_are_compared_as_before(self):
+        self.save([("chair", 3.0, 3.0)])
+        (self.memory / "objects.json").unlink()
+        shutil.rmtree(self.memory)
+        self.memory.mkdir()
+        with zipfile.ZipFile(self.memory / "grid.npz", "w") as archive:
+            archive.writestr("resolution.npy", npy([0.1]))
+            archive.writestr("origin.npy", npy([0.0, 0.0]))
+            archive.writestr("solid_layer.npy", npy(room_layer([(2.0, 6.0, 3.0, 7.0)]), (ROOM, ROOM), "<f4"))
+        second = import_run.import_run(self.demo_id, self.memory, db.now(), db.now(),
+                                       conn=self.conn, saved_dir=self.saved)
+        self.assertEqual(self.changes(second), [("appeared", None)])
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM ObjectRecord WHERE session_id = ?",
+                                           (second,)).fetchone()[0], 0)
+
+    def test_a_broken_objects_file_still_saves_the_scan(self):
+        self.save([("chair", 3.0, 3.0)])
+        write_room(self.memory, [], EVERYWHERE)
+        (self.memory / "objects.json").write_text("{not json")
+        second = import_run.import_run(self.demo_id, self.memory, db.now(), db.now(),
+                                       conn=self.conn, saved_dir=self.saved)
+        self.assertIsNotNone(second)
+
+
 if __name__ == "__main__":
     unittest.main()

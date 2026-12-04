@@ -22,6 +22,7 @@ import server_environment
 server_environment.configure()
 
 import simulations
+import user_view
 
 @asynccontextmanager
 async def lifespan(app):
@@ -119,10 +120,23 @@ simulations.SESSION_COOKIE = SESSION_COOKIE
 # save a finished DELTA run's map to that person's account (database/import_run.py)
 simulations.user_for_session = lambda token: SESSIONS.get(token, (None,))[0]
 simulations.save_finished_run = import_run.import_run
+<<<<<<< HEAD
+=======
+simulations.has_object_scan = import_run.has_object_scan
+simulations.restore_last_scan = import_run.restore_last_scan
+>>>>>>> Sebastian-branch
 # Freshness checks and saving must select the same map folder.
 simulations.find_map_folder = import_run.find_map_folder
 app.include_router(simulations.router, dependencies=[Depends(require_login)])
 
+<<<<<<< HEAD
+=======
+# The user view (user_view.py): what a drone owner would see. It needs to know
+# who is logged in, handed over the same way as above.
+user_view.user_for_request = current_user
+app.include_router(user_view.router, dependencies=[Depends(require_login)])
+
+>>>>>>> Sebastian-branch
 @app.get("/")
 def home():
     # login page start
@@ -139,6 +153,17 @@ def dashboard(request: Request):
     return FileResponse(STATIC / "index.html", headers={"Cache-Control": "no-store"})
 
 
+<<<<<<< HEAD
+=======
+@app.get("/user")
+def user_page(request: Request):
+    """GET /user: the user view (static/user.html). Not logged in: back to the login page."""
+    if current_user(request) is None:
+        return RedirectResponse("/")
+    return FileResponse(STATIC / "user.html", headers={"Cache-Control": "no-store"})
+
+
+>>>>>>> Sebastian-branch
 @app.get("/api/health")
 def health():
     return {"message": "DELTA backend is running"}
@@ -180,6 +205,10 @@ def list_sessions(user_id: int = Depends(require_login)):
         "SELECT s.session_id, s.drone_id, s.started_at, s.ended_at, "
         "(SELECT COUNT(*) FROM ChangeRecord c WHERE c.current_session_id = s.session_id) AS change_count, "
         "(SELECT COUNT(*) FROM MapRecord m WHERE m.session_id = s.session_id) AS map_count, "
+<<<<<<< HEAD
+=======
+        "(SELECT COUNT(*) FROM ObjectRecord o WHERE o.session_id = s.session_id) AS object_count, "
+>>>>>>> Sebastian-branch
         "(SELECT COUNT(*) FROM File f WHERE f.session_id = s.session_id "
         "AND f.file_type = 'map_export' AND f.mime_type = 'image/png') AS picture_count "
         "FROM Session s JOIN Drone d ON d.drone_id = s.drone_id "
@@ -280,6 +309,35 @@ def list_changes(session_id: int, user_id: int = Depends(require_login)):
     )
 
 
+<<<<<<< HEAD
+=======
+@app.get("/api/sessions/{session_id}/objects")
+def list_objects(session_id: int, user_id: int = Depends(require_login)):
+    """The objects a scan remembered: what each is and where, on the scan's map.
+
+    A DELTA run saves the objects it trusted -- seen several times, from
+    places apart (simulation/delta/brain/objects.py) -- as ObjectRecord rows
+    (import_run.py). Same 404 as the changes when the scan isn't theirs.
+
+    Returns:
+        list[dict]: object_id, label, x, y, z (metres), confidence (0..1), by label.
+    """
+    owned = query(
+        "SELECT 1 FROM Session s JOIN Drone d ON d.drone_id = s.drone_id "
+        "WHERE s.session_id = ? AND d.owner_id = ?",
+        (session_id, user_id),
+    )
+    if not owned:
+        raise HTTPException(status_code=404, detail="Scan not found")
+
+    return query(
+        "SELECT object_id, label, x, y, z, confidence FROM ObjectRecord "
+        "WHERE session_id = ? ORDER BY label, object_id",
+        (session_id,),
+    )
+
+
+>>>>>>> Sebastian-branch
 # =============================================================================
 # Login, Recovery and Registration
 #

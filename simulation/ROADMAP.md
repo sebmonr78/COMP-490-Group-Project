@@ -89,6 +89,13 @@ One at a time: finish it, measure it, try it by hand, then the next.
   from different places; dropped when it should have been visible and was
   not (what the glasses lacked: clusters of guesses that never went away).
   Starts from the glasses' `objects.py`.
+- **Now:** the memory, matching and trusting are in (`delta/brain/objects.py`),
+  fed by an oracle detector (`delta/house_objects.py`, `--objects oracle`:
+  HSSD's labels, for what the camera really sees) until YOLOE replaces it.
+  `--rearrange SEED` moves furniture for the add/remove scenario; `--explore`
+  drives itself round the house (frontier exploration, `delta/brain/explore.py`);
+  the website compares runs object by object (`database/import_run.py`). Still to do:
+  YOLOE, boxes from masks, and dropping what should have been seen and was not.
 - **Test:** against HSSD's own object list for the house: found within 0.5 m
   (recall), false objects (precision), and the add/remove scenario of 6.
 - **Connected to:** 4 (depth), 6; feeds 8 and 9.

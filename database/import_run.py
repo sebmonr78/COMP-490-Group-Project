@@ -16,6 +16,7 @@ import_run() turns one of those folders into rows for one user:
     Session      one row, on the user's drone, from the run's start to its end
     File         one row each for grid.npz, replica.ply and map.png (type 'map_export')
     MapRecord    the map's resolution (metres per cell) and origin
+    ObjectRecord the objects the drone trusted this run (objects.json, see below)
     ChangeRecord what is different from the user's previous saved map (see below)
 
 map.png is a small picture of the map for the dashboard, drawn here from the
@@ -23,8 +24,24 @@ map.png is a small picture of the map for the dashboard, drawn here from the
 sofas solid). Drawing it is best effort: a map that can't be drawn is still saved.
 
 The files are copied out of the run's folder first, because the website reuses
-that folder for the next run. Objects are not saved here: the simulation does
-not produce them yet (item 7 of its ROADMAP).
+that folder for the next run.
+
+Objects. A run that tracked objects also leaves objects.json: each trusted
+object (label and position, in the same frame as grid.npz) and the places the
+drone looked from. Each becomes an ObjectRecord, and they are compared with
+the previous scan's (compare_objects()):
+
+    same label, within SAME_PLACE metres     not changed
+    same label, further but within MOVE_LIMIT "moved"
+    in the last scan, not found now          "disappeared" -- but only if this
+                                             run really looked at that spot
+    found now, not in the last scan          "appeared" -- but only if the last
+                                             run really looked at that spot
+
+"Really looked" means one of the run's viewpoints had the spot in its field
+of view, within range, with seen free floor most of the way and nothing solid
+in between (on that run's own map). Without that check, every corner the
+drone skipped this time would be reported as emptied.
 
 Changes are worked out here instead, by comparing the new map with the same
 user's previous saved map (find_changes()). The first scan has nothing to be
@@ -52,6 +69,8 @@ Pillow. An .npz is a zip of .npy files, and a PNG is a few small chunks.
 
 import array
 import ast
+import json
+import math
 import shutil
 import struct
 import sys
@@ -83,6 +102,20 @@ COLOURS = {NOT_SEEN: b"\xd9\xdb\xe0", FREE: b"\xff\xff\xff", SOLID: b"\x1f\x29\x
 ALIGN_TOLERANCE = 0.25           # two origins line up if they are within this part of a cell
 MIN_CHANGE_CELLS = 12            # a change smaller than this (12 cells is about 17 x 17 cm) is a speck
 MAX_CHANGES = 30                 # keep the biggest ones; a long list means the maps are off, not the house
+
+# Comparing objects (compare_objects()). First guesses too.
+OBJECTS_FILE = "objects.json"
+SAME_PLACE = 0.5                 # metres: an object this close to where it was has not moved
+MOVE_LIMIT = 6.0                 # further than this it is one gone and another new, not one moved
+LOOK_MIN = 0.3                   # a viewpoint closer than this to a spot can't judge it
+CLEAR_FRACTION = 0.7             # at least this much of the line to a spot must be seen free floor
+NEAR_AN_OBJECT = 1.0             # a map change this close to an object's change is that change
+
+# A run that tracked objects also keeps the brain's whole memory with its scan
+# (the RTAB-Map database included), so the next self-driving run can start
+# from it: recognise the house, re-check the same spots (restore_last_scan()).
+MEMORY_FOLDER = "memory"
+NOT_KEPT = (".partial", ".log", ".unrecognised", ".ply")   # scratch, logs, and the .ply copied above
 
 
 def saved_runs_dir():
@@ -388,7 +421,250 @@ def describe_change(change):
     return f"Something {what}, about {change['width']:.1f} x {change['height']:.1f} m"
 
 
-def previous_saved_scan(conn, user_id, session_id, saved_dir):
+def read_objects(path):
+    """A run's objects.json, or None if there is none (or it can't be read).
+
+    Args:
+        path (Path): the objects.json file.
+
+    Returns:
+        dict | None: {"objects": [...], "views": [[x, y, yaw], ...], "camera": {...}}.
+    """
+    try:
+        data = json.loads(Path(path).read_text())
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict) or not isinstance(data.get("objects"), list):
+        return None
+    data.setdefault("views", [])
+    data.setdefault("camera", {})
+    return data
+
+
+class SeenMap:
+    """One saved map, as NOT_SEEN / FREE / SOLID cells, for checking lines of sight."""
+
+    def __init__(self, grid_path):
+        values, shape = read_array(grid_path, "solid_layer")
+        if len(shape) != 2:
+            raise ValueError("solid_layer is not a grid")
+        self.rows, self.columns = shape
+        self.cells = classify_cells(values)
+        self.resolution = read_floats(grid_path, "resolution")[0]
+        self.origin_x, self.origin_y = read_floats(grid_path, "origin")[:2]
+
+    def at(self, x, y):
+        """The cell under a point (metres, map frame); NOT_SEEN off the map."""
+        column = int((x - self.origin_x) // self.resolution)
+        row = int((y - self.origin_y) // self.resolution)
+        if 0 <= row < self.rows and 0 <= column < self.columns:
+            return self.cells[row * self.columns + column]
+        return NOT_SEEN
+
+
+def could_see(view, x, y, reach, camera, seen_map):
+    """True if a viewpoint had the spot (x, y) in view, in range, and unblocked.
+
+    Args:
+        view (list): [x, y, yaw] of the lens (yaw anticlockwise from +x).
+        x, y (float): the spot, metres, map frame.
+        reach (float): the line of sight stops this far short of the spot
+            (the object's own half-width): its last stretch is the object.
+        camera (dict): {"hfov": degrees, "max_range": metres}.
+        seen_map (SeenMap): the map made from the same run as the view.
+
+    Returns:
+        bool
+    """
+    view_x, view_y, yaw = view[:3]
+    dx, dy = x - view_x, y - view_y
+    distance = math.hypot(dx, dy)
+    if distance < LOOK_MIN or distance > float(camera.get("max_range", 5.0)):
+        return False
+    off_centre = math.atan2(dy, dx) - yaw
+    off_centre = math.atan2(math.sin(off_centre), math.cos(off_centre))
+    if abs(off_centre) > math.radians(float(camera.get("hfov", 90.0))) / 2.0 * 0.9:
+        return False
+
+    stop = distance - reach
+    if stop <= 0:
+        return True
+    steps = max(1, int(stop / (seen_map.resolution / 2.0)))
+    free = 0
+    for step in range(1, steps + 1):
+        along = step * stop / steps / distance
+        cell = seen_map.at(view_x + dx * along, view_y + dy * along)
+        if cell == SOLID:
+            return False
+        if cell == FREE:
+            free += 1
+    return free >= CLEAR_FRACTION * steps
+
+
+def looked_at(thing, run, seen_map):
+    """True if any of a run's viewpoints could see where `thing` is (could_see())."""
+    reach = 0.5 * max(thing.get("size", [0.5, 0.5, 0.5])[0], thing.get("size", [0.5, 0.5, 0.5])[2]) + 0.2
+    return any(could_see(view, thing["x"], thing["y"], reach, run.get("camera", {}), seen_map)
+               for view in run.get("views", []))
+
+
+def compare_objects(old_run, new_run, old_map, new_map):
+    """What moved, appeared and disappeared between two runs' objects.
+
+    Objects are paired by label, closest pairs first (so two chairs that both
+    stayed put are not taken for two that swapped). A pair further apart than
+    SAME_PLACE (plus a quarter of the object's size) is a move. What is left
+    over is gone or new -- each only if the run that should have seen it
+    really looked there (looked_at()).
+
+    Args:
+        old_run, new_run (dict): the two objects.json files (read_objects()).
+        old_map, new_map (SeenMap): each run's own map.
+
+    Returns:
+        tuple[list[dict], dict]: the changes -- change_type ('moved',
+        'appeared' or 'disappeared'), label, x, y, z (where it is now; where
+        it was, for 'disappeared'), old_index and new_index (positions in the
+        two "objects" lists, None where there is none), and for 'moved' the
+        old position and the distance -- and counts of what did not count as
+        a change: unchanged, not_rechecked (gone from a spot not looked at
+        this time) and first_look (new in a spot not looked at last time).
+    """
+    old_objects, new_objects = old_run["objects"], new_run["objects"]
+    pairs = sorted(
+        (math.hypot(old["x"] - new["x"], old["y"] - new["y"]), i, j)
+        for i, old in enumerate(old_objects)
+        for j, new in enumerate(new_objects)
+        if old["label"] == new["label"]
+    )
+    used_old, used_new = set(), set()
+    changes = []
+    counts = {"unchanged": 0, "not_rechecked": 0, "first_look": 0}
+
+    for distance, i, j in pairs:
+        if distance > MOVE_LIMIT or i in used_old or j in used_new:
+            continue
+        used_old.add(i)
+        used_new.add(j)
+        old, new = old_objects[i], new_objects[j]
+        size = max(new.get("size", [0.5, 0.5, 0.5])[0], new.get("size", [0.5, 0.5, 0.5])[2])
+        if distance <= SAME_PLACE + 0.25 * size:
+            counts["unchanged"] += 1
+            continue
+        changes.append({"change_type": "moved", "label": new["label"],
+                        "x": new["x"], "y": new["y"], "z": new.get("z", 0.0),
+                        "from_x": old["x"], "from_y": old["y"], "distance": distance,
+                        "old_index": i, "new_index": j})
+
+    for i, old in enumerate(old_objects):
+        if i in used_old:
+            continue
+        if looked_at(old, new_run, new_map):
+            changes.append({"change_type": "disappeared", "label": old["label"],
+                            "x": old["x"], "y": old["y"], "z": old.get("z", 0.0),
+                            "old_index": i, "new_index": None})
+        else:
+            counts["not_rechecked"] += 1
+
+    for j, new in enumerate(new_objects):
+        if j in used_new:
+            continue
+        if looked_at(new, old_run, old_map):
+            changes.append({"change_type": "appeared", "label": new["label"],
+                            "x": new["x"], "y": new["y"], "z": new.get("z", 0.0),
+                            "old_index": None, "new_index": j})
+        else:
+            counts["first_look"] += 1
+
+    return changes, counts
+
+
+def describe_object_change(change):
+    """A short sentence for the dashboard's Details column."""
+    if change["change_type"] == "moved":
+        return (f"Moved {change['distance']:.1f} m since the last scan "
+                f"(was at {change['from_x']:.1f}, {change['from_y']:.1f})")
+    if change["change_type"] == "appeared":
+        return "New since the last scan"
+    return "Gone from where it was in the last scan"
+
+
+def add_objects(conn, session_id, run, started_at, ended_at):
+    """Saves a run's trusted objects as ObjectRecord rows.
+
+    Returns:
+        list[int]: the new object_ids, in the order of run["objects"].
+    """
+    ids = []
+    for thing in run["objects"]:
+        ids.append(conn.execute(
+            "INSERT INTO ObjectRecord (session_id, label, x, y, z, confidence, "
+            "first_seen_at, last_seen_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (session_id, str(thing["label"]), float(thing["x"]), float(thing["y"]),
+             float(thing.get("z", 0.0)), round(min(1.0, int(thing.get("sightings", 1)) / 10.0), 2),
+             started_at, ended_at),
+        ).lastrowid)
+    return ids
+
+
+def saved_object_ids(conn, session_id, run):
+    """The ObjectRecord ids of an earlier scan, in the order of its objects.json.
+
+    They were saved in that order (add_objects()); each is checked against the
+    label and position, and None is given for any that does not match.
+    """
+    rows = conn.execute(
+        "SELECT object_id, label, x, y FROM ObjectRecord WHERE session_id = ? ORDER BY object_id",
+        (session_id,),
+    ).fetchall()
+    ids = []
+    for index, thing in enumerate(run["objects"]):
+        row = rows[index] if index < len(rows) else None
+        same = (row is not None and row["label"] == thing["label"]
+                and abs(row["x"] - thing["x"]) < 1e-3 and abs(row["y"] - thing["y"]) < 1e-3)
+        ids.append(row["object_id"] if same else None)
+    return ids
+
+
+def add_object_changes(conn, previous_id, session_id, changes, new_ids, old_ids):
+    """Saves compare_objects() changes as ChangeRecord rows tied to their objects.
+
+    A moved or new object is tied to this scan's ObjectRecord; a gone one to
+    the earlier scan's (it is not in this one).
+    """
+    for change in changes:
+        if change["new_index"] is not None:
+            object_id = new_ids[change["new_index"]]
+        else:
+            object_id = old_ids[change["old_index"]] if change["old_index"] < len(old_ids) else None
+        conn.execute(
+            "INSERT INTO ChangeRecord (object_id, previous_session_id, current_session_id, "
+            "change_type, x, y, z, description, detected_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (object_id, previous_id, session_id, change["change_type"], change["x"], change["y"],
+             change["z"], describe_object_change(change), db.now()),
+        )
+
+
+def near_an_object_change(change, object_changes):
+    """True if a map change sits where an object change already explains it."""
+    for other in object_changes:
+        spots = [(other["x"], other["y"])]
+        if other["change_type"] == "moved":
+            spots.append((other["from_x"], other["from_y"]))
+        if any(math.hypot(change["x"] - x, change["y"] - y) <= NEAR_AN_OBJECT for x, y in spots):
+            return True
+    return False
+
+
+def grids_line_up(old_grid, new_grid):
+    """True if two saved maps share a frame (maps_line_up() on their own numbers)."""
+    return maps_line_up(
+        (read_floats(old_grid, "resolution")[0], *read_floats(old_grid, "origin")[:2]),
+        (read_floats(new_grid, "resolution")[0], *read_floats(new_grid, "origin")[:2]),
+    )
+
+
+def previous_saved_scan(conn, user_id, session_id, saved_dir, with_objects=False):
     """The user's latest earlier scan that has a saved map file.
 
     Args:
@@ -396,6 +672,9 @@ def previous_saved_scan(conn, user_id, session_id, saved_dir):
         user_id (int): whose scans to look at (only their own drones').
         session_id (int): the new scan; only earlier ones count.
         saved_dir (Path): where saved maps are.
+        with_objects (bool): only scans that also saved their objects. A scan
+            of objects is compared with the last scan of objects, not with a
+            map someone drove round by hand in between.
 
     Returns:
         tuple[int, Path] | None: that scan's session_id and its grid.npz, or
@@ -408,9 +687,79 @@ def previous_saved_scan(conn, user_id, session_id, saved_dir):
     ).fetchall()
     for row in rows:
         path = saved_dir / f"session-{row['session_id']}" / MAP_FILE
-        if path.is_file():
+        if path.is_file() and (not with_objects or (path.parent / OBJECTS_FILE).is_file()):
             return row["session_id"], path
     return None
+
+
+def keep_memory(folder, memory_dir, destination):
+    """Copies the brain's memory folder into the scan's saved folder.
+
+    It keeps its place under memory/ (<scene>/<pose source>), because that is
+    where the brain looks for it when it is put back.
+
+    Returns:
+        Path: the copy.
+    """
+    relative = Path(folder).relative_to(memory_dir)
+    copy = destination / MEMORY_FOLDER / relative
+    copy.mkdir(parents=True, exist_ok=True)
+    for path in Path(folder).iterdir():
+        if path.is_file() and not path.name.endswith(NOT_KEPT):
+            shutil.copy2(path, copy / path.name)
+    return copy
+
+
+def restore_last_scan(user_id, memory_dir, conn=None, saved_dir=None):
+    """Puts the user's last scan with objects back as a run's memory, to start from.
+
+    The run's memory folder is emptied first: what was there was someone
+    else's run, or this user's last one, already saved.
+
+    Args:
+        user_id (int): whose scan.
+        memory_dir (Path): the run's memory folder (outputs/runs/web-<slot>/memory).
+
+    Returns:
+        int | None: the scan's session_id, or None if there is no scan with a
+        kept memory to start from (the run then starts fresh).
+    """
+    saved_dir = Path(saved_dir) if saved_dir else saved_runs_dir()
+    own_conn = conn is None
+    conn = conn or db.connect()
+    try:
+        earlier = previous_saved_scan(conn, user_id, 1 << 62, saved_dir, with_objects=True)
+    finally:
+        if own_conn:
+            conn.close()
+    if earlier is None:
+        return None
+
+    kept = earlier[1].parent / MEMORY_FOLDER
+    if not kept.is_dir() or not any(kept.rglob("meta.json")):
+        return None
+
+    memory_dir = Path(memory_dir)
+    shutil.rmtree(memory_dir, ignore_errors=True)
+    shutil.copytree(kept, memory_dir)
+    return earlier[0]
+
+
+def has_object_scan(user_id, conn=None, saved_dir=None):
+    """True if the user has a saved scan with objects: the next one is compared with it.
+
+    The website's self-driving scan uses this to decide what to run: the
+    house as it is for the first scan (the baseline), and with furniture
+    moved after that.
+    """
+    saved_dir = Path(saved_dir) if saved_dir else saved_runs_dir()
+    own_conn = conn is None
+    conn = conn or db.connect()
+    try:
+        return previous_saved_scan(conn, user_id, 1 << 62, saved_dir, with_objects=True) is not None
+    finally:
+        if own_conn:
+            conn.close()
 
 
 def add_changes(conn, previous_id, session_id, changes):
@@ -511,14 +860,19 @@ def import_run(user_id, memory_dir, started_at, ended_at, conn=None, saved_dir=N
                 ).lastrowid
 
             map_file_id = None
-            for name in (MAP_FILE, REPLICA_FILE):
+            for name in (MAP_FILE, REPLICA_FILE, OBJECTS_FILE):
                 source = folder / name
                 if not source.is_file():
                     continue
                 shutil.copy2(source, destination / name)
-                file_id = add_file(name, "application/octet-stream")
+                file_id = add_file(name, "application/json" if name == OBJECTS_FILE
+                                   else "application/octet-stream")
                 if name == MAP_FILE:
                     map_file_id = file_id
+
+            # The brain's whole memory, for the next self-driving run to start from
+            if (folder / OBJECTS_FILE).is_file():
+                keep_memory(folder, Path(memory_dir), destination)
 
             try:
                 picture = draw_map(grid)
@@ -534,15 +888,36 @@ def import_run(user_id, memory_dir, started_at, ended_at, conn=None, saved_dir=N
                 (session_id, map_file_id, resolution, origin_x, origin_y),
             )
 
+            # The objects it trusted (a run that tracked none has no objects.json)
+            new_run = read_objects(folder / OBJECTS_FILE)
+            new_ids = add_objects(conn, session_id, new_run, started_at, ended_at) if new_run else []
+
             # What changed since this user's last saved scan (none for the first one)
-            earlier = previous_saved_scan(conn, user_id, session_id, saved_dir)
+            earlier = previous_saved_scan(conn, user_id, session_id, saved_dir,
+                                          with_objects=new_run is not None)
             changes = []
             if earlier:
                 try:
                     changes = find_changes(earlier[1], grid) or []
                 except Exception:
                     changes = []    # a map is worth saving even if it can't be compared
-            if earlier:
+
+                # Objects: compared only when both runs tracked them and the maps
+                # share a frame. A map change where an object change already
+                # explains it is the same change, so it is not listed twice.
+                object_changes = []
+                old_run = read_objects(earlier[1].parent / OBJECTS_FILE)
+                if new_run and old_run:
+                    try:
+                        if grids_line_up(earlier[1], grid):
+                            object_changes, _ = compare_objects(
+                                old_run, new_run, SeenMap(earlier[1]), SeenMap(grid))
+                    except Exception:
+                        object_changes = []     # still worth saving without them
+                if object_changes:
+                    changes = [c for c in changes if not near_an_object_change(c, object_changes)]
+                    add_object_changes(conn, earlier[0], session_id, object_changes, new_ids,
+                                       saved_object_ids(conn, earlier[0], old_run))
                 add_changes(conn, earlier[0], session_id, changes)
         return session_id
     except Exception:

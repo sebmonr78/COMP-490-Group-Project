@@ -108,6 +108,7 @@ import signal
 import subprocess
 import sys
 import threading
+import time
 from collections import deque
 from datetime import datetime, timezone
 from pathlib import Path
@@ -143,6 +144,11 @@ FIRST_BRAIN_PORT = 47600
 #
 # `stop_seconds`: how long Stop waits for it to finish by itself before it
 # is killed. DELTA needs time: the brain saves its map first.
+# The DELTA runs in SAVES_MAP: a finished run's map (and objects) is saved to
+# the account of the user who started it and compared with their last scan
+# (import_run.py).
+SAVES_MAP = ("delta", "delta-explore")
+
 SIMULATIONS = {
     "open-environment": {
         "kind": "habitat",
@@ -163,11 +169,33 @@ SIMULATIONS = {
         "command": ["bash", "run_drone.sh", "--run", "{run}", "--port", "{brain_port}",
                     "--fresh", "--depth", "oracle"],
         "needs_conda": True,
-        "stop_seconds": 45,
+        "stop_seconds": 90,
         "description": "The drone and its brain: it finds where it is (RTAB-Map), builds the "
                        "2D map, the rooms and the 3D replica as you drive. Arrows drive, "
                        "1/0 fly and land, R roams. Depth is the simulator's, so what is "
                        "tested is the brain's own localization and mapping.",
+        "interactive": True,
+    },
+    "delta-explore": {
+        "kind": "command",
+        "title": "DELTA: scan for changes (drives itself)",
+        "command": ["bash", "run_drone.sh", "--run", "{run}", "--port", "{brain_port}",
+                    "--fresh", "--depth", "oracle", "--objects", "oracle", "--explore"],
+        # Added once the user has a scan to compare with (see start_simulation),
+        # and then the brain starts from that scan's memory, not from nothing
+        "after_first_scan": ["--rearrange", "random"],
+        "starts_from_last_scan": True,
+        "needs_conda": True,
+        "stop_seconds": 90,
+        "description": "The drone maps the house on its own: it drives to whatever it has not "
+                       "seen yet, turns round to look at each room, and remembers the furniture "
+                       "it sees. It stops by itself when it has seen everything it can reach, "
+                       "and the scan is saved. The first time, the house is as it is: that scan "
+                       "is the one later ones are compared with. Every time after, a few pieces "
+                       "of furniture are moved, removed or added first (the output says which), "
+                       "the drone starts from your last scan's map: it finds where it is on it, "
+                       "goes back to the spots it looked at, then explores anything new. The Scans "
+                       "page lists what it found moved, appeared and disappeared.",
         "interactive": True,
     },
     "twin-flight": {
@@ -193,8 +221,17 @@ SIMULATIONS = {
         "kind": "habitat",
         "title": "Brain checks",
         "script": "tests/test_brain.py",
-        "description": "The brain's 21 checks: that it cannot cheat (no Habitat, only what "
-                       "real sensors measure), and its map, rooms, replica and height.",
+        "description": "The brain's 35 checks: that it cannot cheat (no Habitat, only what "
+                       "real sensors measure), and its map, rooms, replica, height, objects "
+                       "and exploring.",
+        "interactive": False,
+    },
+    "object-checks": {
+        "kind": "habitat",
+        "title": "Object checks",
+        "script": "tests/test_objects.py",
+        "description": "Loads the house and checks the object detector sees only what the camera "
+                       "can, where it is, and that moving furniture between runs works.",
         "interactive": False,
     },
     "drone-tests": {
@@ -224,8 +261,15 @@ SESSION_COOKIE = "delta_session"
 #   user_for_session(token)  the user_id behind a login ticket, or None
 #   save_finished_run(user_id, memory_dir, started_at, ended_at)
 #                            saves a DELTA run's map to that user's account
+#   has_object_scan(user_id) True if the user already has a scan with objects
+#                            (the self-driving scan then moves furniture first)
+#   restore_last_scan(user_id, memory_dir)
+#                            puts that scan's brain memory back in a run's
+#                            memory folder; its session_id, or None
 user_for_session = None
 save_finished_run = None
+has_object_scan = None
+restore_last_scan = None
 find_map_folder = None
 
 # Every session's current (or most recent) run: session token --> run.
@@ -513,10 +557,10 @@ def _save_map(run):
     Args:
         run (dict): a run whose process has ended.
     """
-    if run["id"] != "delta" or not save_finished_run or not run.get("user_id"):
+    if run["id"] not in SAVES_MAP or not save_finished_run or not run.get("user_id"):
         return
 
-    memory_dir = SIMULATION_DIR / "outputs" / "runs" / _slot_values(run["slot"])["run"] / "memory"
+    memory_dir = _slot_memory(run["slot"])
     session_id = None
     try:
         before = run.get("map_before")
@@ -534,6 +578,83 @@ def _save_map(run):
         run["saved_scan_id"] = session_id
         run["lines"].append(message)
         run["line_count"] += 1
+
+
+def _slot_memory(slot):
+    """A slot's map folder: outputs/runs/web-<slot>/memory (run_drone.sh --run)."""
+    return SIMULATION_DIR / "outputs" / "runs" / _slot_values(slot)["run"] / "memory"
+
+
+def _alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def _lock_holders(path):
+    """The processes that have a file open (Linux: read from /proc), this one aside."""
+    target = str(Path(path).resolve())
+    holders = []
+    for proc in Path("/proc").iterdir():
+        if not proc.name.isdigit() or int(proc.name) == os.getpid():
+            continue
+        try:
+            for fd in (proc / "fd").iterdir():
+                try:
+                    if os.readlink(fd) == target:
+                        holders.append(int(proc.name))
+                        break
+                except OSError:
+                    continue
+        except OSError:
+            continue
+    return holders
+
+
+def _free_slot(slot, wait_seconds):
+    """Stops whatever a finished run left holding a slot's map folder.
+
+    run_drone.sh locks memory/.in-use for as long as a DELTA uses the folder,
+    and everything it starts inherits the lock: the brain (in a process group
+    of its own, so stopping the run does not stop it), the RTAB-Map bridge,
+    the camera process. If any of them outlives the run -- its launcher was
+    killed before it could stop them -- the lock stays held and every later
+    run in the slot fails with "Another DELTA is already using the map".
+
+    Only called when the website has no run in the slot, so whatever still
+    has the lock file open is left over. It gets `wait_seconds` to finish
+    (a brain saving its map), then SIGTERM, then SIGKILL.
+
+    Returns:
+        int: how many processes were left over.
+    """
+    lock = _slot_memory(slot) / ".in-use"
+    if not Path("/proc").is_dir() or not lock.exists():
+        return 0
+    holders = _lock_holders(lock)
+    if not holders:
+        return 0
+
+    deadline = time.monotonic() + wait_seconds
+    while time.monotonic() < deadline and any(_alive(pid) for pid in holders):
+        time.sleep(0.5)
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        living = [pid for pid in holders if _alive(pid)]
+        if not living:
+            break
+        for pid in living:
+            try:
+                os.kill(pid, sig)
+            except (ProcessLookupError, PermissionError):
+                pass
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline and any(_alive(pid) for pid in living):
+            time.sleep(0.2)
+    return len(holders)
 
 
 def _read_output(run):
@@ -565,6 +686,13 @@ def _read_output(run):
                 run["line_count"] += 1
 
     results = _read_results(run) if code == 0 else None
+
+    # A brain left running by a launcher that was killed: let it finish
+    # saving, then stop it, so the map is complete and the slot is free.
+    if run["id"] in SAVES_MAP and _free_slot(run["slot"], wait_seconds=30):
+        with _lock:
+            run["lines"].append("[website] Stopped what this run left running (its brain).")
+            run["line_count"] += 1
 
     # Before the slot is given up: the next run in it starts with an empty map folder
     _save_map(run)
@@ -631,6 +759,26 @@ def _is_running(run):
 def _running_count():
     """How many runs are in progress across all sessions. Call with _lock held."""
     return sum(1 for run in _runs.values() if _is_running(run))
+
+
+def running_for_user(user_id):
+    """The title of a simulation this account has running, or None.
+
+    Looks at every session of the account (the same login on two devices
+    counts). Used by user_view.py: while one runs, the user view treats the
+    drone as flying.
+
+    Args:
+        user_id (int): the account.
+
+    Returns:
+        str | None: the running simulation's title.
+    """
+    with _lock:
+        for run in _runs.values():
+            if _is_running(run) and run.get("user_id") == user_id:
+                return SIMULATIONS[run["id"]]["title"]
+    return None
 
 
 def _summary(run, since=0):
@@ -780,6 +928,18 @@ def start_simulation(sim_id: str, request: Request, where: str = "browser"):
     simulation = SIMULATIONS[sim_id]
     in_browser = simulation["interactive"] and where == "browser"
 
+    # The self-driving scan: the first one is the baseline (the house as it
+    # is); after that, furniture is moved first so there is something to find.
+    user_id = user_for_session(owner) if user_for_session else None
+    extra, first_line = [], None
+    if simulation.get("after_first_scan"):
+        compared = bool(user_id and has_object_scan and has_object_scan(user_id))
+        extra = list(simulation["after_first_scan"]) if compared else []
+        first_line = ("[website] Furniture is moved before this scan; it will be compared with "
+                      "your last one." if compared else
+                      "[website] First scan: the house as it is. Later scans are compared with it.")
+    starts_from_last = bool(extra) and simulation.get("starts_from_last_scan") and restore_last_scan
+
     # Claim a slot under the lock, then start things without holding it: the
     # screen takes a second or two, and everyone else's page is polling in
     # the meantime.
@@ -802,6 +962,7 @@ def start_simulation(sim_id: str, request: Request, where: str = "browser"):
         # Checked before anything starts, so a missing install says so
         # straight away instead of half-starting a screen
         argv, folder = _command_for(sim_id, slot)
+        argv += extra
 
         _run_count += 1
         run = {
@@ -819,10 +980,13 @@ def start_simulation(sim_id: str, request: Request, where: str = "browser"):
             "viewer": None,
             "results": None,
             "saved_scan_id": None,
-            "map_before": _map_snapshot(slot) if sim_id == "delta" else None,
+            "map_before": _map_snapshot(slot) if sim_id in SAVES_MAP else None,
             # who started it, noted now: they may be logged out by the time it ends
-            "user_id": user_for_session(owner) if user_for_session else None,
+            "user_id": user_id,
         }
+        if first_line:
+            run["lines"].append(first_line)
+            run["line_count"] += 1
         _runs[owner] = run
 
     def give_up(status_code, detail):
@@ -836,6 +1000,35 @@ def start_simulation(sim_id: str, request: Request, where: str = "browser"):
     # are someone else's, so they go first
     if simulation.get("results"):
         shutil.rmtree(_slot_values(slot)["out"], ignore_errors=True)
+
+    # Anything an earlier run in this slot left behind goes first: a brain
+    # still holding the map folder would stop this run from starting.
+    if sim_id in SAVES_MAP and _free_slot(slot, wait_seconds=5):
+        with _lock:
+            run["lines"].append("[website] Stopped what an earlier run left running in this slot.")
+            run["line_count"] += 1
+
+    # The self-driving scan after the first: the brain starts from the last
+    # scan's memory instead of from nothing. It recognises the house on that
+    # map, goes back to the spots it looked round at, then explores the rest.
+    # If there is no memory to put back, it starts fresh as before.
+    if starts_from_last:
+        try:
+            restored = restore_last_scan(run["user_id"], _slot_memory(slot))
+        except Exception as error:
+            restored = None
+            note = f"[website] Could not load your last scan's map ({error}); starting fresh."
+        else:
+            note = (f"[website] Starting from scan {restored}'s map: the drone finds where it is "
+                    f"on it, re-checks the spots it looked at, then explores anything new."
+                    if restored else
+                    "[website] Your last scan kept no map to start from; starting fresh.")
+        with _lock:
+            if restored and "--fresh" in argv:
+                argv.remove("--fresh")
+                run["map_before"] = _map_snapshot(slot)   # the put-back map is not a new one
+            run["lines"].append(note)
+            run["line_count"] += 1
 
     env = simulation_environment()
 

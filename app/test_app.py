@@ -11,6 +11,7 @@ delta.db is never touched, and no real email is ever sent.
 import os
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -40,6 +41,8 @@ from fastapi.testclient import TestClient
 import main
 import simulations
 from test_import_run import fake_memory_folder, solid_layer, with_block, write_grid
+
+ALL_SIMULATIONS = dict(simulations.SIMULATIONS)    # before any test swaps it for a fake
 
 DEMO = {"email": "demo@example.com", "password": "demo1234"}
 DEMO_PHONE = "5555550100"
@@ -129,6 +132,7 @@ class LoginAndLogout(AppTest):
         for method, url in [
             ("get", "/api/drones"), ("get", "/api/me"), ("get", "/api/sessions"),
             ("get", "/api/sessions/2/changes"), ("get", "/api/sessions/2/map"),
+            ("get", "/api/sessions/2/objects"),
             ("get", "/api/simulations"), ("get", "/api/simulations/run"),
             ("post", "/api/simulations/stop"),
         ]:
@@ -191,6 +195,17 @@ class EachUserSeesOnlyTheirOwnData(AppTest):
         self.assertEqual(response.status_code, 404)
         self.assertEqual(response.json()["detail"], "Scan not found")
         self.assertEqual(self.client.get("/api/sessions/999/changes").status_code, 404)
+        self.assertEqual(self.client.get("/api/sessions/2/objects").status_code, 404)
+
+    def test_a_scan_lists_the_objects_it_remembered(self):
+        self.login_demo()
+        sessions = self.client.get("/api/sessions").json()
+        objects = self.client.get("/api/sessions/2/objects")
+        self.assertEqual(objects.status_code, 200)
+        listed = objects.json()
+        self.assertEqual(len(listed), sessions[0]["object_count"])
+        self.assertTrue(all({"label", "x", "y", "z", "confidence"} <= set(o) for o in listed))
+        self.assertEqual([o["label"] for o in listed], sorted(o["label"] for o in listed))
 
 
 class Lockout(AppTest):
@@ -656,6 +671,57 @@ class DeltaMapsAreSaved(AppTest):
         run = self.run_and_stop(client)
         self.assertEqual(self.scans(client), before)
         self.assertIn("[website] No new map to save.", run["lines"])
+
+    def test_the_self_driving_scan_moves_furniture_only_once_there_is_a_scan_to_compare(self):
+        self.assertIn("delta-explore", simulations.SAVES_MAP)
+        real = ALL_SIMULATIONS["delta-explore"]
+        self.assertIn("--explore", real["command"])
+        self.assertNotIn("--rearrange", real["command"])
+        self.assertEqual(real["after_first_scan"], ["--rearrange", "random"])
+
+        says_its_args = [sys.executable, "-c",
+                         "import sys, time; print('args', sys.argv[1:], flush=True); time.sleep(60)"]
+        explore = dict(simulations.SIMULATIONS["delta"], command=says_its_args + ["--fresh"],
+                       after_first_scan=["--rearrange", "random"], starts_from_last_scan=True)
+        put_back = []
+
+        def restore(user_id, memory_dir):
+            put_back.append(memory_dir)
+            return 7
+
+        client = self.browser()
+        for has_one, expected in ((False, "args ['--fresh']"), (True, "args ['--rearrange', 'random']")):
+            with mock.patch.dict(simulations.SIMULATIONS, {"delta-explore": explore}), \
+                    mock.patch.object(simulations, "has_object_scan", lambda user_id: has_one), \
+                    mock.patch.object(simulations, "restore_last_scan", restore):
+                client.post("/api/simulations/delta-explore/start")
+                deadline = time.time() + 10
+                while time.time() < deadline and expected not in (client.get("/api/simulations/run").json()["run"] or {}).get("lines", []):
+                    time.sleep(0.05)
+                lines = client.get("/api/simulations/run").json()["run"]["lines"]
+                client.post("/api/simulations/stop")
+                self.wait_for(client, "stopped")
+            self.assertIn(expected, lines)
+            self.assertTrue(lines[0].startswith("[website] Furniture is moved" if has_one
+                                                else "[website] First scan"), lines[0])
+            if has_one:
+                self.assertTrue(lines[1].startswith("[website] Starting from scan 7's map"), lines[1])
+        self.assertEqual(len(put_back), 1, "the last scan's map is put back only once there is one")
+        self.assertEqual(put_back[0].name, "memory")
+
+    @unittest.skipUnless(Path("/proc").is_dir(), "reads /proc")
+    def test_whatever_an_ended_run_left_holding_the_map_folder_is_stopped(self):
+        memory = simulations._slot_memory(1)
+        memory.mkdir(parents=True, exist_ok=True)
+        lock = memory / ".in-use"
+        lock.write_text("")
+        # A leftover brain: still has the lock file open, in a group of its own
+        leftover = subprocess.Popen(["sleep", "60"], stdin=open(lock), start_new_session=True)
+        time.sleep(0.2)
+        self.assertEqual(simulations._lock_holders(lock), [leftover.pid])
+        self.assertEqual(simulations._free_slot(1, wait_seconds=0), 1)
+        self.assertIsNotNone(leftover.wait(timeout=5))
+        self.assertEqual(simulations._free_slot(1, wait_seconds=0), 0)     # nothing left
 
     def test_only_delta_runs_are_saved(self):
         other = dict(simulations.SIMULATIONS["delta"], title="Something else")
