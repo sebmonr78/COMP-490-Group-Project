@@ -12,6 +12,20 @@ and an object is only trusted ("confirmed") after it has been seen several
 times from places some distance apart, so one bad sighting never becomes a
 piece of furniture.
 
+Where it is: the detector's distance is good, but the drone's idea of where
+it is itself (RTAB-Map) is a little off, and the error grows with how far
+away the object is (a 2 degree error puts something 4 m away 14 cm out). So
+near sightings count for more than far ones -- weight 1 / (0.5 + metres)^2 --
+and how much the sightings disagree is kept as the object's `uncertainty`
+(metres). The website uses it: two scans putting a chair 30 cm apart is not a
+move when each only knows where the chair is to within 20 cm.
+
+One object, not two: a sighting a bit too far from where the object is
+remembered starts a second copy of it. Two copies are put back together when
+they are the same class, close, and never both seen in the same frame -- two
+real chairs side by side are almost always in the picture together; two
+copies of one chair never are (one sighting only ever goes to one of them).
+
 Sightings come from the sim's oracle detector for now (--objects oracle:
 HSSD's own labels, only for what the camera can actually see). YOLOE goes in
 the same place later; nothing here changes.
@@ -31,6 +45,7 @@ Numpy only: the brain may not import the sim.
 import json
 import math
 import threading
+from collections import deque
 
 import numpy as np
 
@@ -40,13 +55,40 @@ from delta import frames
 class _Remembered:
     """One object. Its position is kept in its anchor node's frame."""
 
-    def __init__(self, label, anchor, point, size, lens_xy):
+    def __init__(self, label, anchor, point, size, lens_xy, weight, distance, frame):
         self.label = label
         self.anchor = anchor            # node id, or None: `point` is in the map frame itself
-        self.point = point              # 3-vector, in the anchor's frame
+        self.point = np.asarray(point, dtype=float)   # weighted mean, in the anchor's frame
         self.size = np.asarray(size, dtype=float)
         self.sightings = 1
         self.from_where = [lens_xy]     # lens positions it was seen from (a few)
+        self.weight = weight            # sum of the sightings' weights
+        self.scatter = 0.0              # weighted sum of squared distances from the mean (x, y)
+        self.nearest = distance         # metres: the closest it was seen from
+        self.frames = deque([frame], maxlen=200)   # frames it was seen in
+
+    def take(self, here, size, weight, lens_xy, distance, frame):
+        """One more sighting at `here` (in this object's anchor frame)."""
+        self.sightings += 1
+        total = self.weight + weight
+        offset = here - self.point
+        self.point = self.point + (weight / total) * offset
+        self.scatter += weight * self.weight / total * float(offset[0] ** 2 + offset[1] ** 2)
+        self.weight = total
+        self.size = self.size + (weight / total) * (np.asarray(size, dtype=float) - self.size)
+        self.nearest = min(self.nearest, distance)
+        self.frames.append(frame)
+        if len(self.from_where) < 8 and all(math.dist(lens_xy, p) > 0.2 for p in self.from_where):
+            self.from_where.append(lens_xy)
+
+    def uncertainty(self):
+        """Metres: roughly how far out its position may be.
+
+        How much its sightings disagreed, and never less than what one
+        sighting from its nearest distance would be out by (3 cm a metre).
+        """
+        disagreement = math.sqrt(self.scatter / self.weight) if self.weight > 0 else 0.0
+        return max(0.05, disagreement, 0.03 * self.nearest)
 
     def spread(self):
         """How far apart the places it was seen from are, metres."""
@@ -114,40 +156,45 @@ class ObjectMemory:
         world_from_optical = frames.world_from_optical(world_from_base)
         lens_xy = (float(world_from_base[0, 3]), float(world_from_base[1, 3]))
         anchor = fix.anchor if fix.anchor in node_poses else None
+        frame = getattr(fix, "frame", None)
         new = 0
 
         with self.lock:
             self._note_view(fix, node_poses)
+            taken = set()
 
             for sighting in sightings:
                 optical = np.asarray(sighting["xyz"], dtype=float)
+                distance = float(np.linalg.norm(optical))
+                weight = 1.0 / (0.5 + distance) ** 2
                 world = world_from_optical[:3, :3] @ optical + world_from_optical[:3, 3]
                 size = np.asarray(sighting.get("size", (0.5, 0.5, 0.5)), dtype=float)
-                match = self._closest(sighting["label"], world, size, node_poses)
+                match = self._closest(sighting["label"], world, size, node_poses, taken)
 
                 if match is None:
-                    self.objects.append(_Remembered(
-                        sighting["label"], anchor, _relative(anchor, world, node_poses), size, lens_xy))
+                    match = _Remembered(sighting["label"], anchor, _relative(anchor, world, node_poses),
+                                        size, lens_xy, weight, distance, frame)
+                    self.objects.append(match)
                     new += 1
-                    continue
+                else:
+                    # Same object: average its position (in its own anchor's
+                    # frame), near sightings counting for more.
+                    match.take(_relative(match.anchor, world, node_poses), size, weight,
+                               lens_xy, distance, frame)
+                taken.add(id(match))
 
-                # Same object: average its position (in its own anchor's frame)
-                # and its size, and note where it was seen from.
-                here = _relative(match.anchor, world, node_poses)
-                match.sightings += 1
-                weight = 1.0 / match.sightings
-                match.point = match.point + weight * (here - match.point)
-                match.size = match.size + weight * (size - match.size)
-                if len(match.from_where) < 8 and all(math.dist(lens_xy, p) > 0.2 for p in match.from_where):
-                    match.from_where.append(lens_xy)
+            new -= self._merge_copies(node_poses)
 
         return new
 
-    def _closest(self, label, world, size, node_poses):
-        """The remembered object of this class nearest to `world`, if near enough."""
+    def _closest(self, label, world, size, node_poses, taken=()):
+        """The remembered object of this class nearest to `world`, if near enough.
+
+        One frame's sightings each go to a different object (`taken`): two
+        chairs in one picture are two chairs."""
         best, best_distance = None, None
         for thing in self.objects:
-            if thing.label != label:
+            if thing.label != label or id(thing) in taken:
                 continue
             where = _resolve(thing.anchor, thing.point, node_poses)
             distance = math.hypot(where[0] - world[0], where[1] - world[1])
@@ -155,6 +202,50 @@ class ObjectMemory:
             if distance <= reach and (best is None or distance < best_distance):
                 best, best_distance = thing, distance
         return best
+
+    def _merge_copies(self, node_poses):
+        """Puts back together two copies of one object (see the top of the file).
+
+        Returns:
+            int: how many copies were merged away.
+        """
+        merged = 0
+        i = 0
+        while i < len(self.objects):
+            keep = self.objects[i]
+            keep_at = _resolve(keep.anchor, keep.point, node_poses)
+            j = i + 1
+            while j < len(self.objects):
+                other = self.objects[j]
+                if other.label != keep.label or set(keep.frames) & set(other.frames):
+                    j += 1
+                    continue
+                other_at = _resolve(other.anchor, other.point, node_poses)
+                reach = self.match_radius + 0.5 * float(max(keep.size[0], keep.size[2],
+                                                            other.size[0], other.size[2]))
+                if math.hypot(*(other_at - keep_at)[:2]) > reach:
+                    j += 1
+                    continue
+                # Fold `other` into `keep`, weights and all
+                here = _relative(keep.anchor, other_at, node_poses)
+                total = keep.weight + other.weight
+                offset = here - keep.point
+                keep.scatter += other.scatter + keep.weight * other.weight / total * float(
+                    offset[0] ** 2 + offset[1] ** 2)
+                keep.point = keep.point + (other.weight / total) * offset
+                keep.size = (keep.size * keep.weight + other.size * other.weight) / total
+                keep.weight = total
+                keep.sightings += other.sightings
+                keep.nearest = min(keep.nearest, other.nearest)
+                keep.frames.extend(other.frames)
+                for p in other.from_where:
+                    if len(keep.from_where) < 8 and all(math.dist(p, q) > 0.2 for q in keep.from_where):
+                        keep.from_where.append(p)
+                keep_at = _resolve(keep.anchor, keep.point, node_poses)
+                del self.objects[j]
+                merged += 1
+            i += 1
+        return merged
 
     def _note_view(self, fix, node_poses):
         """Keeps where the lens looked from, if it has moved or turned enough."""
@@ -194,6 +285,7 @@ class ObjectMemory:
                 "z": round(float(where[2]), 3),
                 "size": [round(float(v), 3) for v in thing.size],
                 "sightings": thing.sightings,
+                "uncertainty": round(thing.uncertainty(), 3),
                 "spread": round(thing.spread(), 2),
                 "confirmed": self.confirmed(thing),
             })
@@ -232,7 +324,7 @@ class ObjectMemory:
         listing = [o for o in self.listing(node_poses) if o["confirmed"]]
         data = {
             "frame": "brain map (the same frame as grid.npz)",
-            "objects": [{key: o[key] for key in ("label", "x", "y", "z", "size", "sightings")}
+            "objects": [{key: o[key] for key in ("label", "x", "y", "z", "size", "sightings", "uncertainty")}
                         for o in listing],
             "views": self.view_poses(node_poses),
             "camera": camera,

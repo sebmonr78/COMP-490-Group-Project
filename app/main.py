@@ -147,6 +147,13 @@ def dashboard(request: Request):
     return FileResponse(STATIC / "index.html", headers={"Cache-Control": "no-store"})
 
 
+@app.get("/static/change_map.js")
+def change_map_script():
+    """The script both views use to draw a scan's changes on its map (static/change_map.js)."""
+    return FileResponse(STATIC / "change_map.js", media_type="text/javascript",
+                        headers={"Cache-Control": "no-store"})
+
+
 @app.get("/user")
 def user_page(request: Request):
     """GET /user: the user view (static/user.html). Not logged in: back to the login page."""
@@ -295,6 +302,69 @@ def list_changes(session_id: int, user_id: int = Depends(require_login)):
         "ORDER BY c.change_id",
         (session_id,),
     )
+
+
+# Read back out of a change's description (import_run.describe_change() and
+# describe_object_change() write them): the extra numbers the map needs
+_WAS_AT = re.compile(r"was at (-?\d+(?:\.\d+)?), (-?\d+(?:\.\d+)?)")
+_ABOUT = re.compile(r"about (\d+(?:\.\d+)?) x (\d+(?:\.\d+)?) m")
+
+
+@app.get("/api/sessions/{session_id}/change-map")
+def change_map(session_id: int, user_id: int = Depends(require_login)):
+    """What the dashboard needs to draw a scan's changes over its map picture.
+
+    Every position is on this scan's own map (the one in the picture): where
+    a moved object is now and where it was, where something appeared or went,
+    and the size of a changed patch of the map itself.
+
+    Args:
+        session_id (int): the scan.
+        user_id (int): the logged-in user.
+
+    Returns:
+        dict: picture (the URL of its map picture, or None), bounds (where the
+        picture's edges are on the map, metres: x0, x1, y0, y1; None without
+        a picture), and changes -- change_id, change_type, label (None for a
+        patch of map), x, y, description, and from_x, from_y for a move,
+        width and height for a patch of map.
+
+    Raises:
+        HTTPException: 404 if the scan isn't theirs.
+    """
+    owned = query(
+        "SELECT 1 FROM Session s JOIN Drone d ON d.drone_id = s.drone_id "
+        "WHERE s.session_id = ? AND d.owner_id = ?",
+        (session_id, user_id),
+    )
+    if not owned:
+        raise HTTPException(status_code=404, detail="Scan not found")
+
+    has_picture = query(
+        "SELECT 1 FROM File WHERE session_id = ? AND file_type = 'map_export' AND mime_type = 'image/png'",
+        (session_id,),
+    )
+    bounds = None
+    if has_picture:
+        bounds = import_run.saved_picture_bounds(import_run.saved_runs_dir() / f"session-{session_id}")
+
+    changes = []
+    for change in list_changes(session_id, user_id):
+        item = {key: change[key] for key in ("change_id", "change_type", "label", "x", "y", "description")}
+        text = change["description"] or ""
+        was_at = _WAS_AT.search(text)
+        if change["change_type"] == "moved" and was_at:
+            item["from_x"], item["from_y"] = float(was_at.group(1)), float(was_at.group(2))
+        about = _ABOUT.search(text)
+        if change["label"] is None and about:
+            item["width"], item["height"] = float(about.group(1)), float(about.group(2))
+        changes.append(item)
+
+    return {
+        "picture": f"/api/sessions/{session_id}/map" if has_picture and bounds else None,
+        "bounds": bounds,
+        "changes": changes,
+    }
 
 
 @app.get("/api/sessions/{session_id}/objects")

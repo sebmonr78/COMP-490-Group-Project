@@ -7,6 +7,7 @@ here touches delta.db or the simulation.
 """
 
 import os
+import math
 import shutil
 import sqlite3
 import struct
@@ -561,8 +562,9 @@ def write_room(folder, objects, views, blocks=()):
         archive.writestr("solid_layer.npy", npy(room_layer(blocks), (ROOM, ROOM), "<f4"))
     import json
     (folder / "objects.json").write_text(json.dumps({
-        "objects": [{"label": label, "x": x, "y": y, "z": 0.4, "size": [0.6, 0.9, 0.6], "sightings": 5}
-                    for label, x, y in objects],
+        "objects": [{"label": thing[0], "x": thing[1], "y": thing[2], "z": 0.4, "size": [0.6, 0.9, 0.6],
+                     "sightings": 5, "uncertainty": thing[3] if len(thing) > 3 else 0.1}
+                    for thing in objects],
         "views": views,
         "camera": {"hfov": 90.0, "max_range": 5.0},
     }))
@@ -706,6 +708,79 @@ class ComparingObjects(unittest.TestCase):
         run = self.folder / "next-run" / "memory"
         self.assertIsNone(import_run.restore_last_scan(self.demo_id, run, conn=self.conn,
                                                        saved_dir=self.saved))
+
+    # A furnished room, and the same room as a second scan's map puts it:
+    # turned 4 degrees and shifted 0.5 m, every object a few cm out besides.
+    ROOM_OBJECTS = [("couch", 2.0, 2.0), ("chair", 3.5, 2.2), ("chair", 4.2, 2.2), ("table", 3.8, 3.2),
+                    ("tv", 7.5, 2.0), ("plant", 8.0, 7.5), ("bed", 2.5, 7.5), ("shelves", 6.0, 8.2)]
+
+    @staticmethod
+    def drifted(objects, turn=4.0, shift=(0.35, -0.35), seed=1):
+        import random
+        rng = random.Random(seed)
+        c, s = math.cos(math.radians(turn)), math.sin(math.radians(turn))
+        out = []
+        for label, x, y, *rest in objects:
+            dx, dy = x - 5.0, y - 5.0                   # turned about the room's middle
+            out.append((label, 5.0 + c * dx - s * dy + shift[0] + rng.uniform(-0.08, 0.08),
+                        5.0 + s * dx + c * dy + shift[1] + rng.uniform(-0.08, 0.08), *rest))
+        return out
+
+    def test_the_same_room_on_a_slightly_turned_map_has_not_changed(self):
+        self.save(self.ROOM_OBJECTS)
+        second = self.save(self.drifted(self.ROOM_OBJECTS))
+        self.assertEqual(self.changes(second), [])
+
+    def test_one_real_move_is_still_found_on_a_turned_map(self):
+        self.save(self.ROOM_OBJECTS)
+        moved = [("plant", 6.5, 5.0) if thing[0] == "plant" else thing for thing in self.ROOM_OBJECTS]
+        second = self.save(self.drifted(moved))
+        self.assertEqual(self.changes(second), [("moved", "plant")])
+
+    def test_drift_in_one_corner_is_not_a_move(self):
+        # The map came out 0.6 m off in the north-east corner only
+        bent = [(t[0], t[1] + 0.6, t[2] + 0.3) if t[1] > 5.5 and t[2] > 5.5 else t for t in self.ROOM_OBJECTS]
+        bent.append(("trashcan", 7.0, 7.0))
+        self.save(self.ROOM_OBJECTS + [("trashcan", 6.4, 6.7)])
+        second = self.save(bent)
+        self.assertEqual(self.changes(second), [])
+
+    def test_a_turned_map_does_not_make_the_walls_appear(self):
+        import json
+        blocks = [(2.0, 6.0, 3.0, 7.0)]                 # a cupboard (not a labelled object)
+        self.save(self.ROOM_OBJECTS, blocks=blocks)
+        # The second scan: the same room, its whole map turned 4 degrees and shifted
+        straight = room_layer(blocks)
+        c, s = math.cos(math.radians(4.0)), math.sin(math.radians(4.0))
+        turned = [-1.0] * (ROOM * ROOM)
+        for row in range(ROOM):
+            for column in range(ROOM):
+                x, y = (column + 0.5) * 0.1 - 5.35, (row + 0.5) * 0.1 - 4.65   # undo shift (0.35, -0.35)
+                ox, oy = 5.0 + c * x + s * y, 5.0 - s * x + c * y              # undo the turn
+                r, k = int(oy // 0.1), int(ox // 0.1)
+                turned[row * ROOM + column] = straight[r * ROOM + k] if 0 <= r < ROOM and 0 <= k < ROOM else 0.0
+        shutil.rmtree(self.memory, ignore_errors=True)
+        write_room(self.memory, self.drifted(self.ROOM_OBJECTS), EVERYWHERE)
+        with zipfile.ZipFile(self.memory / "grid.npz", "w") as archive:
+            archive.writestr("resolution.npy", npy([0.1]))
+            archive.writestr("origin.npy", npy([0.0, 0.0]))
+            archive.writestr("solid_layer.npy", npy(turned, (ROOM, ROOM), "<f4"))
+        second = import_run.import_run(self.demo_id, self.memory, db.now(), db.now(),
+                                       conn=self.conn, saved_dir=self.saved)
+        self.assertEqual(self.changes(second), [])
+
+    def test_an_object_known_only_roughly_needs_a_bigger_move(self):
+        self.save([("chair", 3.0, 3.0, 0.3), ("tv", 7.0, 7.0, 0.05)])
+        second = self.save([("chair", 3.8, 3.0, 0.3), ("tv", 7.8, 7.0, 0.05)])
+        # 0.8 m each: the tv is known to 5 cm, so it moved; the chair to 30 cm, so it may not have
+        self.assertEqual(self.changes(second), [("moved", "tv")])
+
+    def test_lining_up_finds_the_turn_and_shift(self):
+        old = [dict(label=l, x=x, y=y) for l, x, y in self.ROOM_OBJECTS]
+        new = [dict(label=l, x=x, y=y) for l, x, y in self.drifted(self.ROOM_OBJECTS, turn=6.0, shift=(0.8, 0.2))]
+        (angle, tx, ty), agreed = import_run.align_scans(old, new)
+        self.assertAlmostEqual(math.degrees(angle), 6.0, delta=1.5)
+        self.assertEqual(agreed, len(old))
 
     def test_runs_without_objects_are_compared_as_before(self):
         self.save([("chair", 3.0, 3.0)])

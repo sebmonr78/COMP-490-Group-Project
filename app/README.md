@@ -36,6 +36,7 @@ Go to http://127.0.0.1:8000 and you should see the login page. Log in with the d
 ## What's in here
 
 - `main.py` is the backend (the endpoints and the database queries)
+- `static/change_map.js` draws a scan's map with what changed marked on it (moved, appeared, disappeared, changed patches of map), linked to the list of changes beside it; both views use it
 - `static/index.html` is the admin view (simulations, drones, scans and changes), one section at a time from the side menu
 - `static/user.html` is the user view: what a drone owner would see (see "The user view" below)
 - `user_view.py` the user view's backend: the hard-coded SSID and the simulated drone readings
@@ -96,6 +97,7 @@ It should end with `OK`. The tests use a temporary database (your `delta.db` is 
 - `/api/drones` your drones (needs a login)
 - `/api/sessions` your scans, newest first, with how many changes, objects, maps and map pictures each has, and which earlier scan it was compared with and whether the two maps lined up (needs a login)
 - `/api/sessions/{id}/changes` what moved, appeared, or disappeared in that scan compared to the one before it (needs a login, 404 if it's not your scan). For scans saved from a DELTA run these come from comparing its map with your previous saved map when the run is saved (see `database/import_run.py`); your first saved scan is the baseline and has none
+- `/api/sessions/{id}/change-map` what the Scans page and the user view need to draw a scan's changes on its map: the picture's URL, where its edges are on the map (metres), and the changes with where a moved object was and how big a changed patch of map is (needs a login, 404 if it's not your scan)
 - `/api/sessions/{id}/objects` the objects that scan remembered: label, position on its map, confidence (needs a login, 404 if it's not your scan)
 - `/api/sessions/{id}/map` the picture of the map a saved DELTA run made (needs a login, 404 if it's not your scan or it has no picture; the demo scans have none)
 - `/api/simulations` the simulations the page can run (all the simulation endpoints need a login too)
@@ -136,7 +138,7 @@ The Simulations section on the page has a Run button for each of these (the list
   - Every time after, `--rearrange random` is added: two pieces of furniture are moved, one is taken away and one is added before it starts (the Output box lists them, and at the end where they are on the map). And it starts from your last scan's memory instead of from nothing: the website puts that scan's whole brain memory (map, RTAB-Map database, objects, the spots it turned round at) back into the run's folder and leaves out `--fresh`. The drone turns on the spot until it recognises the house on the old map (30 s at most; after that it starts a new map), goes back to every spot it looked round at last time and looks round again, then explores whatever is still unseen. The scan is compared with your last scan of this kind, and the Scans page lists what moved, appeared and disappeared, object by object. Something is only called gone if this run looked at where it was, and only called new if the last run looked at where it is now.
 - **Physics twin: scripted flight** runs `python -m twin.fly twin/flights/hover.json` in `../physical-drone`. When it lands, the page shows the hover time, the energy used, each step, and the flight plot.
 - **Physics twin: fly it yourself** runs `python -m twin.play`. Same two buttons as DELTA.
-- **Brain checks** runs `tests/test_brain.py`: the brain's 35 checks, including that it cannot cheat.
+- **Brain checks** runs `tests/test_brain.py`: the brain's 38 checks, including that it cannot cheat.
 - **The first demo** -- the plain buttons on the *Drive the drone* row, without "(new)" -- runs `demo/open_environment.py`: drive the drone next to the true layout, no brain.
 - **Object checks** runs `tests/test_objects.py`: the object detector and the furniture moving, in the house.
 - **Drone tests** runs `tests/test_drone.py`.

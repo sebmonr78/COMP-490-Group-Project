@@ -599,6 +599,52 @@ class DeltaMapsAreSaved(AppTest):
         self.assertIsNone(change["label"])                          # not tied to an object
         self.assertEqual(change["description"], "Something appeared here, about 0.2 x 0.2 m")
 
+    def test_the_change_map_has_the_picture_its_bounds_and_the_changes(self):
+        client = self.browser()
+        self.run_and_stop(client)
+        write_grid(self.sim_dir / "template" / "102816036" / "rtabmap",
+                   with_block(solid_layer(), range(15, 19), range(25, 29)))
+        self.run_and_stop(client)
+        scan = client.get("/api/sessions").json()[0]["session_id"]
+
+        data = client.get(f"/api/sessions/{scan}/change-map").json()
+        self.assertEqual(data["picture"], f"/api/sessions/{scan}/map")
+        bounds = data["bounds"]
+        self.assertLess(bounds["x0"], bounds["x1"])
+        self.assertLess(bounds["y0"], bounds["y1"])
+        (change,) = data["changes"]
+        self.assertEqual((change["change_type"], change["width"], change["height"]), ("appeared", 0.2, 0.2))
+        self.assertTrue(bounds["x0"] <= change["x"] <= bounds["x1"] and bounds["y0"] <= change["y"] <= bounds["y1"],
+                        "the change is outside its own map picture")
+
+        # Worked out again (and kept) for a scan saved before map.json existed
+        kept = import_run.saved_runs_dir() / f"session-{scan}" / "map.json"
+        kept.unlink()
+        self.assertEqual(client.get(f"/api/sessions/{scan}/change-map").json()["bounds"], bounds)
+        self.assertTrue(kept.is_file())
+
+        register(self.client, "other@example.com")
+        other = self.browser("other@example.com", "secret123")
+        self.assertEqual(other.get(f"/api/sessions/{scan}/change-map").status_code, 404)
+
+    def test_a_move_is_drawn_from_where_it_was(self):
+        conn = db.connect()
+        with conn:
+            conn.execute("UPDATE ChangeRecord SET change_type = 'moved', "
+                         "description = 'Moved 1.4 m since the last scan (was at -2.5, 3.0)' "
+                         "WHERE change_id = (SELECT MIN(change_id) FROM ChangeRecord WHERE current_session_id = 2)")
+        conn.close()
+        self.client.post("/api/login", json={"email": "demo@example.com", "password": "demo1234"})
+        moved = [c for c in self.client.get("/api/sessions/2/change-map").json()["changes"]
+                 if c["change_type"] == "moved"]
+        self.assertTrue(moved and (moved[0]["from_x"], moved[0]["from_y"]) == (-2.5, 3.0))
+
+    def test_the_change_map_script_is_served(self):
+        script = self.client.get("/static/change_map.js")
+        self.assertEqual(script.status_code, 200)
+        self.assertIn("javascript", script.headers["content-type"])
+        self.assertIn("window.ChangeMap", script.text)
+
     def test_the_saved_map_picture_can_be_fetched(self):
         client = self.browser()
         self.run_and_stop(client)

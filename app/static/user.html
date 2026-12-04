@@ -15,6 +15,11 @@
     server (app/user_view.py); pairing by SSID is checked against the
     database.
 
+    "What changed" is real, though: the owner's latest saved scan, with
+    what moved, appeared and disappeared since the scan before marked on its
+    map (static/change_map.js, the same drawing as the admin Scans page),
+    and the same changes listed in plain words beside it.
+
   IMPORTANT FUNCTIONS (in the script at the bottom of the page)
     refresh()              asks GET /api/user/drone and redraws; every 2 s
     render(status)         picks the screen (connect / connected / lost /
@@ -24,6 +29,10 @@
     drawPlan(plan, t)      the floor plan with the drone's room and position
     connectWith(ssid)      POST /api/user/connect, shows the server's reason
                            if it refuses
+    loadChanges()          the latest scan with a map (GET /api/sessions),
+                           its change map (GET /api/sessions/{id}/change-map);
+                           every 30 s
+    changeSentence(c)      one change in plain words: "Chair moved 1.4 m"
 
   IMPORTANT DATA STRUCTURES
     status (from GET /api/user/drone): connection ("none", "connected",
@@ -418,8 +427,42 @@
 
     .legend i.dock-key { border-radius: 2px; background: none; border: 1px dashed var(--graphite); }
 
+    /* ---- What changed: the latest scan's map, and the changes in words ---- */
+    .changes-panel { margin-top: 1.25rem; }
+    .changes-body {
+      display: grid;
+      grid-template-columns: minmax(0, 7fr) minmax(0, 5fr);
+      gap: 1.25rem;
+      align-items: start;
+      margin-top: 0.9rem;
+    }
+    .change-list { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--rule); }
+    .change-list li {
+      display: flex;
+      align-items: baseline;
+      gap: 0.6rem;
+      padding: 0.6rem 0.4rem;
+      border-bottom: 1px solid var(--rule);
+      cursor: pointer;
+    }
+    .change-list li.lit { background: var(--petrol-soft); box-shadow: inset 3px 0 0 var(--petrol); }
+    .change-list .kind {
+      flex: none;
+      width: 0.65rem;
+      height: 0.65rem;
+      border-radius: 50%;
+      transform: translateY(1px);
+    }
+    .change-list .kind.moved { background: var(--warn); }
+    .change-list .kind.appeared { background: var(--ok); }
+    .change-list .kind.disappeared { background: var(--bad); }
+    .change-list .kind.area { background: #2b5d9b; border-radius: 2px; }
+    .change-list strong { font-weight: 600; }
+    .change-list .where { color: var(--graphite); font-size: 0.88rem; margin-left: auto; white-space: nowrap; }
+
     @media (max-width: 820px) {
       .readings { grid-template-columns: minmax(0, 1fr); }
+      .changes-body { grid-template-columns: minmax(0, 1fr); }
       #connect-form { flex-direction: column; }
       .topbar { gap: 0.5rem; padding: 0.75rem 1rem; }
       .topbar button, .topbar .button { padding: 0.35rem 0.6rem; font-size: 0.85rem; white-space: nowrap; }
@@ -518,11 +561,22 @@
           <div class="legend"><span><i></i>Drone</span><span><i class="dock-key"></i>Charging dock</span></div>
         </section>
       </div>
+
+      <section class="panel changes-panel" id="changes-panel" aria-labelledby="changes-heading">
+        <h2 id="changes-heading">What changed</h2>
+        <p class="reading" id="changes-headline">Loading your latest scan…</p>
+        <p class="detail" id="changes-when"></p>
+        <div class="changes-body" id="changes-body" hidden>
+          <div id="user-change-map"></div>
+          <ul class="change-list" id="user-change-list"></ul>
+        </div>
+      </section>
     </section>
 
     <p id="page-error" class="error" role="alert"></p>
   </main>
 
+  <script src="/static/change_map.js"></script>
   <script>
     const SVG = "http://www.w3.org/2000/svg";
     let lastStatus = null;
@@ -817,7 +871,119 @@
       say("whoami", name || me.email);
     }).catch(() => {});
 
+    // ---------------------------------------------------------------
+    // What changed: the latest scan, with its changes on its map
+    // ---------------------------------------------------------------
+
+    let shownChangeScan = null;      // which scan the panel shows, and with how many changes,
+    let shownChangeCount = null;     // so it is not redrawn every 30 s for nothing
+    let userChangeMap = null;
+
+    /** "Oct 12, 10:00 AM" */
+    function when(text) {
+      const date = new Date(String(text).replace(" ", "T"));
+      if (isNaN(date)) return text;
+      return date.toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+    }
+
+    /** One change in plain words: "Chair moved 1.4 m", "Trashcan is new", "Something is gone". */
+    function changeSentence(change) {
+      const name = change.label ? change.label.charAt(0).toUpperCase() + change.label.slice(1) : null;
+      if (change.change_type === "moved") {
+        const far = /Moved (\d+(?:\.\d+)?) m/.exec(change.description || "");
+        return (name || "Something") + " moved" + (far ? " " + far[1] + " m" : "");
+      }
+      if (change.change_type === "appeared") return name ? name + " is new" : "Something new is here";
+      return name ? name + " is gone" : "Something is gone from here";
+    }
+
+    /** Lights a change up in the list and on the map together. */
+    function lightChange(id) {
+      for (const item of document.querySelectorAll("#user-change-list li")) {
+        item.classList.toggle("lit", id !== null && item.dataset.change === String(id));
+      }
+      if (userChangeMap) userChangeMap.highlight(id);
+    }
+
+    /** Finds the latest scan with a map and shows what changed in it; again in 30 s. */
+    async function loadChanges() {
+      try {
+        const response = await fetch("/api/sessions");
+        if (!response.ok) throw new Error("the server answered " + response.status);
+        const scans = await response.json();
+        const latest = scans.find(scan => scan.picture_count);
+
+        if (!latest) {
+          say("changes-headline", "No scans yet");
+          say("changes-when", "Once your drone has mapped the house, what changed between scans shows up here.");
+          document.getElementById("changes-body").hidden = true;
+          shownChangeScan = null;
+        } else if (latest.session_id !== shownChangeScan || latest.change_count !== shownChangeCount) {
+          const answer = await fetch("/api/sessions/" + latest.session_id + "/change-map");
+          if (!answer.ok) throw new Error("the server answered " + answer.status);
+          showChanges(latest, await answer.json());
+        }
+      } catch (error) {
+        say("changes-when", "Can't load your scans right now: " + error.message + ".");
+      }
+      setTimeout(loadChanges, 30000);
+    }
+
+    function showChanges(scan, data) {
+      shownChangeScan = scan.session_id;
+      shownChangeCount = scan.change_count;
+      const count = data.changes.length;
+
+      if (!scan.compared_with) {
+        say("changes-headline", "Your first scan");
+        say("changes-when", "Scanned " + when(scan.started_at) + ". Changes show up from the next scan on.");
+      } else if (count === 0) {
+        say("changes-headline", "Nothing changed");
+        say("changes-when", "Scanned " + when(scan.started_at) + ", compared with " + when(scan.compared_started_at) + ".");
+      } else {
+        say("changes-headline", count + (count === 1 ? " change" : " changes") + " since your last scan");
+        say("changes-when", "Scanned " + when(scan.started_at) + ", compared with " + when(scan.compared_started_at) +
+            ". Point at a change to find it on the map.");
+      }
+
+      const list = document.getElementById("user-change-list");
+      list.replaceChildren();
+      for (const change of data.changes) {
+        const item = document.createElement("li");
+        item.dataset.change = change.change_id;
+        item.tabIndex = 0;
+        const kind = document.createElement("span");
+        kind.className = "kind " + (change.label ? change.change_type : "area");
+        const text = document.createElement("strong");
+        text.textContent = changeSentence(change);
+        const where = document.createElement("span");
+        where.className = "where";
+        where.textContent = change.x === null ? "" : "at " + change.x.toFixed(1) + ", " + change.y.toFixed(1) + " m";
+        item.append(kind, text, where);
+        item.addEventListener("mouseenter", () => lightChange(change.change_id));
+        item.addEventListener("mouseleave", () => lightChange(null));
+        item.addEventListener("focus", () => lightChange(change.change_id));
+        item.addEventListener("blur", () => lightChange(null));
+        item.addEventListener("click", () => { if (userChangeMap) userChangeMap.pulse(change.change_id); });
+        list.appendChild(item);
+      }
+      list.hidden = count === 0;
+
+      const holder = document.getElementById("user-change-map");
+      userChangeMap = data.picture ? ChangeMap.draw(holder, data, {
+        onHover: lightChange,
+        onPick: id => {
+          const item = document.querySelector('#user-change-list li[data-change="' + id + '"]');
+          if (item) item.scrollIntoView({ block: "nearest", behavior: "smooth" });
+          userChangeMap.pulse(id);
+        },
+      }) : null;
+      if (!data.picture) holder.replaceChildren();
+      document.getElementById("changes-body").hidden = !data.picture && count === 0;
+    }
+
     refresh();
+    loadChanges();
   </script>
 </body>
 </html>

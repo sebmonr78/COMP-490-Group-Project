@@ -823,14 +823,18 @@ def _object_settings(**changes):
     return settings
 
 
+_FRAME = [0]
+
+
 def _lens_at(x, y, yaw, anchor=0, node_poses=None):
-    """A Fix-like pose of the left lens at (x, y), facing yaw, 0.15 m up."""
+    """A Fix-like pose of the left lens at (x, y), facing yaw, 0.15 m up (a new frame each)."""
     from types import SimpleNamespace
     from delta import frames
 
     pose = frames.from_planar(x, y, yaw, z=0.15)
     node_poses = node_poses or {0: np.eye(4)}
-    return SimpleNamespace(pose=pose, anchor=anchor,
+    _FRAME[0] += 1
+    return SimpleNamespace(pose=pose, anchor=anchor, frame=_FRAME[0],
                            anchor_from_base=frames.invert(node_poses[anchor]) @ pose)
 
 
@@ -1163,6 +1167,62 @@ def coming_back_it_rechecks_the_old_spots_first():
     return "turned until recognised, then the nearest old spot, and looked round"
 
 
+def a_slightly_wrong_pose_does_not_make_two_of_one_object():
+    """Seen from two sides with the pose a few degrees out: still one couch."""
+    from delta.brain import objects
+
+    memory = objects.ObjectMemory(_object_settings())
+    nodes = {0: np.eye(4)}
+    couch = (3.0, 0.0, 0.4)
+    # From the west, the pose right; then from the far side with the pose
+    # believed 8 degrees off: the couch lands about 0.8 m from the first.
+    for x in (0.0, 0.3):
+        fix = _lens_at(x, 0.0, 0.0, node_poses=nodes)
+        memory.add([_seen(fix, "couch", couch, size=(2.0, 0.8, 0.9))], fix, nodes)
+    for y in (5.5, 5.8):
+        truth = _lens_at(3.0, y, -math.pi / 2, node_poses=nodes)
+        believed = _lens_at(3.0, y, -math.pi / 2 + math.radians(8), node_poses=nodes)
+        memory.add([_seen(truth, "couch", couch, size=(2.0, 0.8, 0.9))], believed, nodes)
+
+    listing = memory.listing(nodes)
+    assert len(listing) == 1, f"one couch became {len(listing)}"
+    assert listing[0]["uncertainty"] > 0.2, f"the sightings disagreed but uncertainty is {listing[0]['uncertainty']}"
+
+    return f"1 couch, uncertainty {listing[0]['uncertainty']:.2f} m"
+
+
+def two_chairs_seen_together_are_never_merged():
+    from delta.brain import objects
+
+    memory = objects.ObjectMemory(_object_settings())
+    nodes = {0: np.eye(4)}
+    for x in (0.0, 0.4, 0.8):
+        fix = _lens_at(x, 0.0, 0.0, node_poses=nodes)
+        memory.add([_seen(fix, "chair", (3.0, 0.0, 0.4)), _seen(fix, "chair", (3.0, 0.6, 0.4))], fix, nodes)
+
+    assert len(memory.listing(nodes)) == 2, f"two chairs 0.6 m apart became {len(memory.listing(nodes))}"
+    return "2 chairs 0.6 m apart stay 2"
+
+
+def near_sightings_count_for_more():
+    """A sighting from 1 m outweighs one from 5 m."""
+    from delta.brain import objects
+
+    memory = objects.ObjectMemory(_object_settings())
+    nodes = {0: np.eye(4)}
+    near = _lens_at(4.0, 0.0, 0.0, node_poses=nodes)
+    memory.add([_seen(near, "tv", (5.0, 0.0, 1.0))], near, nodes)
+    far_truth = _lens_at(0.0, 0.0, 0.0, node_poses=nodes)
+    far_believed = _lens_at(0.0, 0.0, math.radians(4), node_poses=nodes)   # puts it 0.35 m off
+    memory.add([_seen(far_truth, "tv", (5.0, 0.0, 1.0))], far_believed, nodes)
+
+    tv = memory.listing(nodes)[0]
+    error = math.hypot(tv["x"] - 5.0, tv["y"])
+    assert error < 0.1, f"the far, wrong sighting pulled it {error:.2f} m (an even average: 0.17)"
+
+    return f"{error * 100:.0f} cm off, not 17"
+
+
 TESTS = [
     the_brain_cannot_reach_the_simulator,
     the_truth_is_only_sent_when_asked_for,
@@ -1190,6 +1250,9 @@ TESTS = [
     two_things_side_by_side_stay_two,
     an_object_moves_with_its_node_after_a_loop_closure,
     saved_objects_hold_only_trusted_ones_and_the_views,
+    a_slightly_wrong_pose_does_not_make_two_of_one_object,
+    two_chairs_seen_together_are_never_merged,
+    near_sightings_count_for_more,
     exploring_heads_for_the_unseen_room,
     exploring_looks_round_on_arrival_and_then_moves_on,
     exploring_stops_when_everything_is_seen,

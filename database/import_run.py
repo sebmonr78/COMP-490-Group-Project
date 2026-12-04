@@ -84,6 +84,7 @@ import db
 MAP_FILE = "grid.npz"
 REPLICA_FILE = "replica.ply"
 PICTURE_FILE = "map.png"
+PICTURE_BOUNDS_FILE = "map.json"     # where map.png sits in the map, for drawing changes on it
 SAVED_FOLDER = "saved_runs"      # next to the database file; not committed
 CLOCK_SLACK = 2                  # seconds the map's file time may be older than the run's start
 
@@ -106,6 +107,12 @@ MAX_CHANGES = 30                 # keep the biggest ones; a long list means the 
 # Comparing objects (compare_objects()). First guesses too.
 OBJECTS_FILE = "objects.json"
 SAME_PLACE = 0.5                 # metres: an object this close to where it was has not moved
+MOVE_SIGMAS = 3.0                # ...nor one closer than this many times the two positions' uncertainty
+LOCAL_RADIUS = 3.0               # metres: neighbours whose shift is drift, not a move (compare_objects())
+ALIGN_INLIER = 0.4               # metres: lining two scans up, a pair this close after is "the same"
+ALIGN_MAX_TURN = 15.0            # degrees, and...
+ALIGN_MAX_SHIFT = 2.0            # ...metres: more than this between two scans is not drift
+ALIGN_MIN_OBJECTS = 3            # fewer objects in common than this: the scans are not lined up
 MOVE_LIMIT = 6.0                 # further than this it is one gone and another new, not one moved
 LOOK_MIN = 0.3                   # a viewpoint closer than this to a spot can't judge it
 CLEAR_FRACTION = 0.7             # at least this much of the line to a spot must be seen free floor
@@ -270,8 +277,51 @@ def draw_map(grid_path):
     rows, columns = shape
 
     cells = classify_cells(values)
+    crop = _seen_crop(cells, rows, columns)
+    if crop is None:
+        return None
+    first_row, last_row, first_column, last_column = crop
+    width, height = last_column - first_column + 1, last_row - first_row + 1
+    zoom = max(1, PICTURE_WIDTH // max(width, height))
 
-    # The part that was seen
+    picture_rows = []
+    for row in range(last_row, first_row - 1, -1):      # +y up: the highest row is drawn first
+        line = b"".join(COLOURS[cell] * zoom
+                        for cell in cells[row * columns + first_column:row * columns + last_column + 1])
+        picture_rows.extend([line] * zoom)
+    return png_bytes(width * zoom, height * zoom, picture_rows)
+
+
+def picture_bounds(grid_path):
+    """Where draw_map()'s picture sits in the map: its edges, in metres.
+
+    The dashboard draws the changes over the picture with these: x0 is the
+    picture's left edge, x1 its right, y0 its bottom and y1 its top (+y is up).
+
+    Returns:
+        dict | None: {"x0", "y0", "x1", "y1"}, or None if nothing was seen.
+    """
+    values, shape = read_array(grid_path, "solid_layer")
+    if len(shape) != 2:
+        raise ValueError("solid_layer is not a grid")
+    crop = _seen_crop(classify_cells(values), *shape)
+    if crop is None:
+        return None
+    first_row, last_row, first_column, last_column = crop
+    resolution = read_floats(grid_path, "resolution")[0]
+    origin_x, origin_y = read_floats(grid_path, "origin")[:2]
+    return {"x0": round(origin_x + first_column * resolution, 4),
+            "x1": round(origin_x + (last_column + 1) * resolution, 4),
+            "y0": round(origin_y + first_row * resolution, 4),
+            "y1": round(origin_y + (last_row + 1) * resolution, 4)}
+
+
+def _seen_crop(cells, rows, columns):
+    """The rows and columns the picture shows: what was seen, plus PICTURE_MARGIN.
+
+    Returns:
+        tuple | None: (first_row, last_row, first_column, last_column), or None.
+    """
     first_row = first_column = None
     last_row = last_column = None
     for row in range(rows):
@@ -286,18 +336,37 @@ def draw_map(grid_path):
         last_column = seen[-1] if last_column is None else max(last_column, seen[-1])
     if first_row is None:
         return None
+    return (max(0, first_row - PICTURE_MARGIN), min(rows - 1, last_row + PICTURE_MARGIN),
+            max(0, first_column - PICTURE_MARGIN), min(columns - 1, last_column + PICTURE_MARGIN))
 
-    first_row, first_column = max(0, first_row - PICTURE_MARGIN), max(0, first_column - PICTURE_MARGIN)
-    last_row, last_column = min(rows - 1, last_row + PICTURE_MARGIN), min(columns - 1, last_column + PICTURE_MARGIN)
-    width, height = last_column - first_column + 1, last_row - first_row + 1
-    zoom = max(1, PICTURE_WIDTH // max(width, height))
 
-    picture_rows = []
-    for row in range(last_row, first_row - 1, -1):      # +y up: the highest row is drawn first
-        line = b"".join(COLOURS[cell] * zoom
-                        for cell in cells[row * columns + first_column:row * columns + last_column + 1])
-        picture_rows.extend([line] * zoom)
-    return png_bytes(width * zoom, height * zoom, picture_rows)
+def saved_picture_bounds(folder):
+    """A saved scan's picture bounds: from its map.json, worked out (and kept) if missing.
+
+    Args:
+        folder (Path): the scan's saved folder (saved_runs/session-N).
+
+    Returns:
+        dict | None: picture_bounds(), or None if the scan has no map.
+    """
+    folder = Path(folder)
+    kept = folder / PICTURE_BOUNDS_FILE
+    try:
+        return json.loads(kept.read_text())
+    except (OSError, ValueError):
+        pass
+    if not (folder / MAP_FILE).is_file():
+        return None
+    try:
+        bounds = picture_bounds(folder / MAP_FILE)
+    except Exception:
+        return None
+    if bounds:
+        try:
+            kept.write_text(json.dumps(bounds))
+        except OSError:
+            pass
+    return bounds
 
 
 def maps_line_up(first, second):
@@ -357,8 +426,13 @@ def has_core(region):
                for row, column in region)
 
 
-def find_changes(old_grid, new_grid):
+def find_changes(old_grid, new_grid, transform=None):
     """What is different between two saved maps of the same place.
+
+    `transform` (align_scans()) is how the old map sits on the new one: each
+    new cell is compared with the old cell under the same spot of the house,
+    not the same row and column, so a map that came out slightly turned is
+    not a wall "appearing" all along every wall.
 
     Only cells that both maps have seen are compared. A cell that was free
     and is now solid is "appeared", one that was solid and is now free is
@@ -391,6 +465,19 @@ def find_changes(old_grid, new_grid):
 
     columns = new_shape[1]
     before, after = classify_cells(old_values), classify_cells(new_values)
+    if transform is not None and transform != (0.0, 0.0, 0.0):
+        rows = new_shape[0]
+        shifted = [NOT_SEEN] * len(after)
+        for index, now in enumerate(after):
+            if now == NOT_SEEN:
+                continue
+            row, column = divmod(index, columns)
+            x, y = _unmoved(transform, origin_x + (column + 0.5) * resolution,
+                            origin_y + (row + 0.5) * resolution)
+            old_column, old_row = int((x - old_x) // old_resolution), int((y - old_y) // old_resolution)
+            if 0 <= old_row < rows and 0 <= old_column < columns:
+                shifted[index] = before[old_row * columns + old_column]
+        before = shifted
     appeared, disappeared = set(), set()
     for index, (was, now) in enumerate(zip(before, after)):
         if was and now and was != now:
@@ -508,14 +595,120 @@ def looked_at(thing, run, seen_map):
                for view in run.get("views", []))
 
 
+def _fit(pairs):
+    """The turn and shift that best put the first points of `pairs` on the second.
+
+    Least squares (2-D Kabsch): pairs is [((x, y), (x', y')), ...].
+    Returns (angle, tx, ty).
+    """
+    n = len(pairs)
+    ax = sum(a[0] for a, _ in pairs) / n
+    ay = sum(a[1] for a, _ in pairs) / n
+    bx = sum(b[0] for _, b in pairs) / n
+    by = sum(b[1] for _, b in pairs) / n
+    cross = sum((a[0] - ax) * (b[1] - by) - (a[1] - ay) * (b[0] - bx) for a, b in pairs)
+    dot = sum((a[0] - ax) * (b[0] - bx) + (a[1] - ay) * (b[1] - by) for a, b in pairs)
+    angle = math.atan2(cross, dot) if n > 1 else 0.0
+    c, s = math.cos(angle), math.sin(angle)
+    return angle, bx - (c * ax - s * ay), by - (s * ax + c * ay)
+
+
+def _moved(transform, x, y):
+    angle, tx, ty = transform
+    c, s = math.cos(angle), math.sin(angle)
+    return c * x - s * y + tx, s * x + c * y + ty
+
+
+def _unmoved(transform, x, y):
+    angle, tx, ty = transform
+    c, s = math.cos(angle), math.sin(angle)
+    x, y = x - tx, y - ty
+    return c * x + s * y, -s * x + c * y
+
+
+def align_scans(old_objects, new_objects):
+    """How the old scan's map sits on the new one's, from the objects both have.
+
+    Two scans never put the house in exactly the same place: RTAB-Map's map of
+    it comes out a little turned and shifted each time, so every object looks
+    a little moved. Most of the furniture has not moved, though, so the turn
+    and shift that put the most objects back on themselves is that error.
+    Found by trying the turn and shift each two same-class pairs imply (and
+    each single pair's shift alone), keeping the one most objects agree with
+    to within ALIGN_INLIER -- RANSAC, so the few that really moved cannot
+    drag it -- then fitted on the ones that agree.
+
+    Returns:
+        tuple: (angle, tx, ty) taking old map points onto the new map, and
+        how many objects agreed. (0, 0, 0) if fewer than ALIGN_MIN_OBJECTS
+        agree, or the answer is more than drift (ALIGN_MAX_TURN, _SHIFT).
+    """
+    candidates = [((o["x"], o["y"]), (n["x"], n["y"]), i, j)
+                  for i, o in enumerate(old_objects) for j, n in enumerate(new_objects)
+                  if o["label"] == n["label"] and math.hypot(o["x"] - n["x"], o["y"] - n["y"]) <= ALIGN_MAX_SHIFT + 1.0]
+    if not candidates:
+        return (0.0, 0.0, 0.0), 0
+
+    def agreeing(transform):
+        close = sorted((math.dist(_moved(transform, *a), b), i, j, a, b) for a, b, i, j in candidates)
+        used_i, used_j, kept = set(), set(), []
+        for distance, i, j, a, b in close:
+            if distance > ALIGN_INLIER:
+                break
+            if i not in used_i and j not in used_j:
+                used_i.add(i)
+                used_j.add(j)
+                kept.append((a, b))
+        return kept
+
+    hypotheses = [(0.0, b[0] - a[0], b[1] - a[1]) for a, b, _, _ in candidates]
+    for k, (a1, b1, i1, j1) in enumerate(candidates):
+        for a2, b2, i2, j2 in candidates[k + 1:]:
+            if i1 == i2 or j1 == j2:
+                continue
+            spread = math.dist(a1, a2)
+            if spread < 1.0 or abs(spread - math.dist(b1, b2)) > 2 * ALIGN_INLIER:
+                continue
+            hypotheses.append(_fit([(a1, b1), (a2, b2)]))
+            if len(hypotheses) > 6000:
+                break
+
+    best, best_kept = (0.0, 0.0, 0.0), agreeing((0.0, 0.0, 0.0))
+    for transform in hypotheses:
+        if abs(math.degrees(transform[0])) > ALIGN_MAX_TURN or math.hypot(transform[1], transform[2]) > ALIGN_MAX_SHIFT:
+            continue
+        kept = agreeing(transform)
+        if len(kept) > len(best_kept):
+            best, best_kept = transform, kept
+
+    if len(best_kept) < ALIGN_MIN_OBJECTS:
+        return (0.0, 0.0, 0.0), len(best_kept)
+    fitted = _fit(best_kept)
+    if abs(math.degrees(fitted[0])) > ALIGN_MAX_TURN or math.hypot(fitted[1], fitted[2]) > ALIGN_MAX_SHIFT:
+        return (0.0, 0.0, 0.0), len(best_kept)
+    return fitted, len(best_kept)
+
+
 def compare_objects(old_run, new_run, old_map, new_map):
     """What moved, appeared and disappeared between two runs' objects.
 
-    Objects are paired by label, closest pairs first (so two chairs that both
-    stayed put are not taken for two that swapped). A pair further apart than
-    SAME_PLACE (plus a quarter of the object's size) is a move. What is left
-    over is gone or new -- each only if the run that should have seen it
-    really looked there (looked_at()).
+    1. The two scans are lined up on the objects they share (align_scans()),
+       so the small turn and shift between their maps is not taken for
+       every object moving.
+    2. Objects are paired by label, closest pairs first (so two chairs that
+       both stayed put are not taken for two that swapped).
+    3. What is left of a pair's distance can still be drift: RTAB-Map's error
+       is not the same everywhere, but it is about the same for things near
+       each other. So the median shift of the pair's neighbours (within
+       LOCAL_RADIUS, the ones that did not move) is taken off too.
+    4. It is a move only if what is left is more than SAME_PLACE (plus a
+       quarter of the object's size) AND more than MOVE_SIGMAS times how
+       unsure the two scans are of where it is (objects.py's uncertainty).
+       Seen from another side, with the drone's position a little off, the
+       same chair lands a little elsewhere; that is not a move.
+
+    What is left over is gone or new -- each only if the run that should have
+    seen it really looked there (looked_at()).
 
     Args:
         old_run, new_run (dict): the two objects.json files (read_objects()).
@@ -531,37 +724,66 @@ def compare_objects(old_run, new_run, old_map, new_map):
         this time) and first_look (new in a spot not looked at last time).
     """
     old_objects, new_objects = old_run["objects"], new_run["objects"]
+    transform, agreed = align_scans(old_objects, new_objects)
+    # The old objects where they are on the new scan's map
+    placed = [_moved(transform, o["x"], o["y"]) for o in old_objects]
+
     pairs = sorted(
-        (math.hypot(old["x"] - new["x"], old["y"] - new["y"]), i, j)
+        (math.hypot(placed[i][0] - new["x"], placed[i][1] - new["y"]), i, j)
         for i, old in enumerate(old_objects)
         for j, new in enumerate(new_objects)
         if old["label"] == new["label"]
     )
     used_old, used_new = set(), set()
+    matched = []
     changes = []
-    counts = {"unchanged": 0, "not_rechecked": 0, "first_look": 0}
+    counts = {"unchanged": 0, "not_rechecked": 0, "first_look": 0, "lined_up_on": agreed}
 
     for distance, i, j in pairs:
         if distance > MOVE_LIMIT or i in used_old or j in used_new:
             continue
         used_old.add(i)
         used_new.add(j)
-        old, new = old_objects[i], new_objects[j]
-        size = max(new.get("size", [0.5, 0.5, 0.5])[0], new.get("size", [0.5, 0.5, 0.5])[2])
-        if distance <= SAME_PLACE + 0.25 * size:
+        matched.append((i, j))
+
+    def unsure(thing):
+        return float(thing.get("uncertainty", 0.1))
+
+    def threshold(i, j):
+        size = max(new_objects[j].get("size", [0.5, 0.5, 0.5])[0], new_objects[j].get("size", [0.5, 0.5, 0.5])[2])
+        return max(SAME_PLACE + 0.25 * size,
+                   MOVE_SIGMAS * math.hypot(unsure(old_objects[i]), unsure(new_objects[j])))
+
+    shifts = {(i, j): (new_objects[j]["x"] - placed[i][0], new_objects[j]["y"] - placed[i][1])
+              for i, j in matched}
+    still = [(i, j) for i, j in matched if math.hypot(*shifts[(i, j)]) <= threshold(i, j)]
+
+    for i, j in matched:
+        dx, dy = shifts[(i, j)]
+        # Take off the drift its unmoved neighbours share
+        near = [shifts[k] for k in still if k != (i, j)
+                and math.hypot(placed[k[0]][0] - placed[i][0], placed[k[0]][1] - placed[i][1]) <= LOCAL_RADIUS]
+        if len(near) >= 2:
+            dx -= sorted(v[0] for v in near)[len(near) // 2]
+            dy -= sorted(v[1] for v in near)[len(near) // 2]
+        distance = math.hypot(dx, dy)
+        if distance <= threshold(i, j):
             counts["unchanged"] += 1
             continue
+        new = new_objects[j]
         changes.append({"change_type": "moved", "label": new["label"],
                         "x": new["x"], "y": new["y"], "z": new.get("z", 0.0),
-                        "from_x": old["x"], "from_y": old["y"], "distance": distance,
+                        "from_x": placed[i][0], "from_y": placed[i][1], "distance": distance,
                         "old_index": i, "new_index": j})
 
     for i, old in enumerate(old_objects):
         if i in used_old:
             continue
-        if looked_at(old, new_run, new_map):
+        # Judged on the new scan's map, where it would be on that map
+        there = dict(old, x=placed[i][0], y=placed[i][1])
+        if looked_at(there, new_run, new_map):
             changes.append({"change_type": "disappeared", "label": old["label"],
-                            "x": old["x"], "y": old["y"], "z": old.get("z", 0.0),
+                            "x": there["x"], "y": there["y"], "z": old.get("z", 0.0),
                             "old_index": i, "new_index": None})
         else:
             counts["not_rechecked"] += 1
@@ -569,7 +791,9 @@ def compare_objects(old_run, new_run, old_map, new_map):
     for j, new in enumerate(new_objects):
         if j in used_new:
             continue
-        if looked_at(new, old_run, old_map):
+        # Judged on the old scan's map, where it would be on that map
+        ox, oy = _unmoved(transform, new["x"], new["y"])
+        if looked_at(dict(new, x=ox, y=oy), old_run, old_map):
             changes.append({"change_type": "appeared", "label": new["label"],
                             "x": new["x"], "y": new["y"], "z": new.get("z", 0.0),
                             "old_index": None, "new_index": j})
@@ -881,6 +1105,10 @@ def import_run(user_id, memory_dir, started_at, ended_at, conn=None, saved_dir=N
             if picture:
                 (destination / PICTURE_FILE).write_bytes(picture)
                 add_file(PICTURE_FILE, "image/png")
+                try:
+                    (destination / PICTURE_BOUNDS_FILE).write_text(json.dumps(picture_bounds(grid)))
+                except Exception:
+                    pass        # worked out again when the dashboard asks (saved_picture_bounds())
 
             conn.execute(
                 "INSERT INTO MapRecord (session_id, file_id, resolution, origin_x, origin_y) "
@@ -897,8 +1125,14 @@ def import_run(user_id, memory_dir, started_at, ended_at, conn=None, saved_dir=N
                                           with_objects=new_run is not None)
             changes = []
             if earlier:
+                # How the two maps sit on each other, from the furniture both
+                # scans have (none without objects: compared cell for cell)
+                old_run = read_objects(earlier[1].parent / OBJECTS_FILE)
+                transform = None
+                if new_run and old_run:
+                    transform, _ = align_scans(old_run["objects"], new_run["objects"])
                 try:
-                    changes = find_changes(earlier[1], grid) or []
+                    changes = find_changes(earlier[1], grid, transform) or []
                 except Exception:
                     changes = []    # a map is worth saving even if it can't be compared
 
@@ -906,7 +1140,6 @@ def import_run(user_id, memory_dir, started_at, ended_at, conn=None, saved_dir=N
                 # share a frame. A map change where an object change already
                 # explains it is the same change, so it is not listed twice.
                 object_changes = []
-                old_run = read_objects(earlier[1].parent / OBJECTS_FILE)
                 if new_run and old_run:
                     try:
                         if grids_line_up(earlier[1], grid):

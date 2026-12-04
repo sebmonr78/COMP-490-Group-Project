@@ -191,7 +191,7 @@ bash run_drone.sh --fresh             # the drone, its brain, the map -- drive w
 | `bash run_localization.sh` | DELTA with only localization real (true depth), to check that one thing |
 | `bash run_drone.sh --run NAME ...` | a run with its own map and log, next to others (section 8) |
 | `python demo/open_environment.py` | the first demo: drive the drone next to the true layout, no brain |
-| `python tests/test_brain.py` | the brain's 35 checks |
+| `python tests/test_brain.py` | the brain's 38 checks |
 | `python tests/test_objects.py` | the object detector and furniture rearranging (in the house) |
 | `python tests/test_drone.py` | the drone rolls, flies, crashes and lands; no window |
 
@@ -242,7 +242,7 @@ Run these after every merge and before every push:
 ```bash
 cd app && python test_app.py                 # 29 tests: login, per-user data, lockout, reset, side-by-side runs
 cd database && python3 test_db.py            # 31 tests
-cd simulation && python tests/test_brain.py  # 35 checks, in (habitat)
+cd simulation && python tests/test_brain.py  # 38 checks, in (habitat)
 ```
 
 ---

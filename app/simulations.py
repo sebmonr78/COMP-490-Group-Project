@@ -221,7 +221,7 @@ SIMULATIONS = {
         "kind": "habitat",
         "title": "Brain checks",
         "script": "tests/test_brain.py",
-        "description": "The brain's 35 checks: that it cannot cheat (no Habitat, only what "
+        "description": "The brain's 38 checks: that it cannot cheat (no Habitat, only what "
                        "real sensors measure), and its map, rooms, replica, height, objects "
                        "and exploring.",
         "interactive": False,
