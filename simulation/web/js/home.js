@@ -2517,12 +2517,6 @@ function paintDronePage() {
   $("#flightWords").textContent = d.flights
     ? `scan${d.flights === 1 ? "" : "s"} with this drone · ${span(d.flown_min * 60)} in the air`
     : "No scans with this drone yet";
-
-  // About it.
-  $("#hardware").innerHTML = [["Model", hw.model], ["Computer", hw.computer], ["Software", hw.firmware],
-                              ["Battery", `${hw.battery_wh} Wh`], ["Wi-Fi name", d.ssid]]
-    .map(([k, v]) => `<dt>${k}</dt><dd>${escape(v)}</dd>`).join("");
-  $("#sensors").innerHTML = hw.sensors.map((s) => `<span class="sensor"><i></i>${escape(s)}</span>`).join("");
 }
 
 // Pairing: a search finds drones nearby; or the SSID typed from the label.

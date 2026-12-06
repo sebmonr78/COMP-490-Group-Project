@@ -83,6 +83,58 @@ SPEED = Path.home() / "delta-speedtest"
 BUSY = "run_drone|delta.window|scan_house|lab_scan|splat_train|render_views"
 
 running = {"process": None, "what": None, "job": None, "since": None}
+# The Simulator's 3D view, opened beside a scan once the drone has landed and
+# the map is being made (the simulator itself is free then).
+viewer = {"process": None, "house": None}
+LANDED = {"depth", "export", "set", "train", "web", "greydep", "objects", "splice", "maps", "tidy"}
+
+
+class Adopted:
+    """A job started by an earlier run of this server and still going: what
+    the server needs of a Popen (poll, pid) for one it did not start."""
+
+    def __init__(self, pid):
+        self.pid = pid
+
+    def poll(self):
+        try:
+            stat = Path(f"/proc/{self.pid}/stat").read_text()
+        except FileNotFoundError:
+            return 0
+        return 0 if stat.rsplit(") ", 1)[1].startswith("Z") else None
+
+
+def adopt():
+    """After a restart: a scan this server started before is still running
+    (its jobs/JOB.json says so and its lab_jobs.py is alive): carry on
+    following it, so the app's mission screen and Cancel keep working."""
+    for path in sorted((DATA / "jobs").glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True):
+        try:
+            job = json.loads(path.read_text())
+        except Exception:
+            continue
+        if not isinstance(job, dict) or job.get("state") != "running" or not job.get("job"):
+            continue
+        found = subprocess.run(["pgrep", "-f", f"lab_jobs.py .*--job {job['job']}"],
+                               capture_output=True, text=True).stdout.split()
+        if not found:
+            continue
+        kind = job.get("kind", "")
+        what = (f"adding a house: {job.get('house')}" if kind.startswith("add")
+                else f"remapping {job.get('house')}: " + ("the whole house" if "house" in kind else "an area"))
+        running.update(process=Adopted(min(int(p) for p in found)), what=what, job=job["job"],
+                       since=job.get("started"))
+        print(f"following {job['job']} again ({what})", flush=True)
+        return
+
+
+def landed():
+    """A scan is running, and past its flight: the drone is on its dock."""
+    process = running["process"]
+    path = job_file()
+    if process is None or process.poll() is not None or path is None or not path.exists():
+        return False
+    return str(running["what"]).startswith("remapping") and json.loads(path.read_text()).get("step") in LANDED
 
 
 def others_running():
@@ -102,10 +154,12 @@ def state():
 
     houses = json.loads((DATA / "houses.json").read_text())
 
+    seeing = viewer["process"] is not None and viewer["process"].poll() is None
     return {"houses": houses,
             "docks": {h["id"]: dock_of(h["scene"]) for h in houses["houses"]},
             "running": {"what": running["what"], "alive": alive, "since": running["since"], "job": job},
-            "elsewhere": [] if alive else others_running()[:3]}
+            "viewer": {"alive": seeing, "house": viewer["house"] if seeing else None},
+            "elsewhere": [] if alive or seeing else others_running()[:3]}
 
 
 # ---------------------------------------------------------------------------
@@ -413,8 +467,18 @@ def act(path, ask):
         # The simulator window itself (--no-brain: fly the drone round from
         # its dock, nothing mapped, the drone's maps and memory untouched),
         # its furniture following the editor live (delta/furniture.py).
-        start(f"simulator window: {house['name']} ({ask.get('version') or 'original'})",
-              ["bash", SIM / "run_drone.sh", "--no-brain"], env=env)
+        command = ["bash", SIM / "run_drone.sh", "--no-brain"]
+        if viewer["process"] is not None and viewer["process"].poll() is None:
+            raise RuntimeError("the 3D view is already open")
+        if landed():
+            # A scan is making its map: the drone has landed and the
+            # simulator is free, so the 3D view opens beside it, in its own
+            # slot (never the scan's: closing it cannot touch the scan).
+            viewer.update(house=house["id"], process=subprocess.Popen(
+                [str(c) for c in command], cwd=str(SIM), env={**os.environ, **env},
+                stdout=open(DATA / "jobs" / "viewer.log", "w"), stderr=subprocess.STDOUT, start_new_session=True))
+            return {"opened": True, "beside": running["job"]}
+        start(f"simulator window: {house['name']} ({ask.get('version') or 'original'})", command, env=env)
         return {"opened": True}
 
     if path == "/api/live":
@@ -583,6 +647,7 @@ class Threaded(socketserver.ThreadingMixIn, socketserver.TCPServer):
 
 def main(args):
     (DATA / "jobs").mkdir(parents=True, exist_ok=True)
+    adopt()
 
     with Threaded(("", args.port), Lab) as server:
         print(f"viewer on http://localhost:{args.port}  (ctrl-c to stop)", flush=True)

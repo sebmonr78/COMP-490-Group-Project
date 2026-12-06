@@ -747,13 +747,17 @@ function showDrone(got) {
   const card = $("#droneCard");
   sim.running = r.alive ? r : null;
   const what = r.what || "";
+  // Past its flight, a scan leaves the simulator free: the drone is back on
+  // its dock and the map is being made, so the 3D view can open beside it.
+  const landed = r.alive && what.startsWith("remapping") && LANDED.has(r.job?.step);
+  const seeing = !!got.viewer?.alive;
   let state = "Drone at its dock";
   let more = "Ready to scan from DELTA Home";
   card.className = "droneCard";
 
   if (r.alive && what.startsWith("remapping")) {
-    state = "Scanning";
-    more = "Started from DELTA Home";
+    state = landed ? "Making the map" : "Scanning";
+    more = seeing ? "3D view open beside it" : landed ? "Back on its dock · View in 3D is free" : "Started from DELTA Home";
     card.className = "droneCard busy";
   } else if (r.alive && what.startsWith("simulator window")) {
     state = "3D view open";
@@ -771,8 +775,14 @@ function showDrone(got) {
 
   $("#droneState").textContent = state;
   $("#droneMore").textContent = more;
-  $("#open3d").disabled = !!r.alive || !!got.elsewhere?.length;
+  $("#open3d").disabled = seeing || (!!r.alive && !landed) || !!got.elsewhere?.length;
+  $("#open3d").title = seeing ? "The 3D view is open: its window is on your screen"
+    : r.alive && !landed ? "The drone is flying in it now: its own window shows it. Free again once it lands."
+    : landed ? "The house in the simulator, in 3D, while the map is made (it builds a little slower meanwhile)"
+    : "The house in the simulator, in 3D: fly the drone round by hand. What you move here moves there.";
 }
+
+const LANDED = new Set(["depth", "export", "set", "train", "web", "greydep", "objects", "splice", "maps", "tidy"]);
 
 let polling = 0;
 let lastKnown = "";
