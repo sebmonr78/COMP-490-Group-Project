@@ -24,6 +24,26 @@ SAMPLE = WEB / "sample"
 LEAVE = shutil.ignore_patterns("cloud.bin", "*.before_*", "*.part")
 
 
+def hssd_extras(house):
+    """What a scan of this house needs that lives beside HSSD, not in the
+    maps: its saved layouts (SCENE__VERSION.scene_instance.json, which
+    the Simulator writes) and where its dock stands (SCENE_dock.json).
+    serve.py puts them into each computer's HSSD folder."""
+    import os
+
+    sys.path.insert(0, str(WEB.parent / "scan"))
+    import where
+
+    scene = house["scene"]
+    wanted = [f"scenes-uncluttered/{scene}__{v['id']}.scene_instance.json"
+              for v in house.get("versions", []) if v.get("id")]
+    wanted.append(f"generated_navmeshes/{scene}_dock.json")
+    for part in wanted:
+        if (where.HSSD / part).exists():
+            os.makedirs(SAMPLE / "hssd" / Path(part).parent, exist_ok=True)
+            shutil.copy2(where.HSSD / part, SAMPLE / "hssd" / part)
+
+
 def main(wanted):
     houses = json.loads((DATA / "houses.json").read_text())["houses"]
     keep = [h for h in houses if h["id"] in wanted]
@@ -43,6 +63,8 @@ def main(wanted):
                 shutil.copy2(splat, SAMPLE / f"{scan['folder']}.splat")
         if (DATA / "lab" / house["scene"]).exists():
             shutil.copytree(DATA / "lab" / house["scene"], SAMPLE / "lab" / house["scene"], ignore=LEAVE)
+
+        hssd_extras(house)
 
     for shared in ("sprites", "catalogue.json"):
         source = DATA / "lab" / shared

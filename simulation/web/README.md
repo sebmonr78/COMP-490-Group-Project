@@ -79,6 +79,11 @@ The flights' working files (recordings, training sets: a few GB each) go
 in `~/delta-speedtest`, or the folder `DELTA_RUNS` names. They stay there
 when a scan is deleted in the app.
 
+The sample houses' saved furniture layouts and dock positions are in
+`web/sample/hssd`; the server copies any your HSSD folder lacks into it when
+it starts (never over your own), so a rescan flies the same house layout
+from the same dock as the sample scans.
+
 **Rescanning one room or area** lays the new part into the scan it came
 from, so it needs that scan's working files. The sample houses only have
 their maps here: scan the entire home once, then its rooms and areas can be

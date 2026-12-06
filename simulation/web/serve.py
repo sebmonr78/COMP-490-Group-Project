@@ -136,12 +136,36 @@ def can_scan(ask):
     missing = scan_needs(house or {"scene": ask.get("scene")})
     if missing:
         raise RuntimeError("to scan, this computer still needs " + "; ".join(missing))
+    version = ask.get("version")
+    if house and version is None:
+        version = house.get("current") or ""
+    if house and version and not (SCENES / f"{house['scene']}__{version}.scene_instance.json").exists():
+        raise RuntimeError(f"the layout this house is set to in the Simulator ({version}) isn't on this "
+                           "computer: pick another layout, or the original, in the Simulator first")
     if house and ask.get("scope") in ("room", "area"):
         base = next((m for m in house["maps"] if m["id"] == ask.get("base")), None)
         if base is not None and area_needs(base):
             raise RuntimeError("that scan was made on another computer, so only its maps are here, not the "
                                "flight's own files a part scan is laid into. Scan the entire environment "
                                "first; then you can rescan its rooms and areas.")
+
+
+def hssd_extras():
+    """The sample houses' saved layouts and docks (web/sample/hssd, made by
+    tools/make_sample.py) into this computer's HSSD folder, where the
+    simulator reads them -- only those it lacks, never over its own."""
+    source = SAMPLE / "hssd"
+    if not source.is_dir() or not (where.HSSD / "scenes-uncluttered").is_dir():
+        return
+    added = 0
+    for each in source.rglob("*"):
+        to = where.HSSD / each.relative_to(source)
+        if each.is_file() and not to.exists():
+            to.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(each, to)
+            added += 1
+    if added:
+        print(f"added {added} saved layouts and docks of the sample houses to {where.HSSD}", flush=True)
 
 
 def seed():
@@ -152,7 +176,7 @@ def seed():
     there, never a house it has deleted."""
     if not (DATA / "houses.json").exists():
         if SAMPLE.exists():
-            shutil.copytree(SAMPLE, DATA, dirs_exist_ok=True)
+            shutil.copytree(SAMPLE, DATA, dirs_exist_ok=True, ignore=shutil.ignore_patterns("hssd"))
             print(f"no maps yet: copied the sample houses in from {SAMPLE}", flush=True)
         else:
             (DATA / "houses.json").write_text(json.dumps({"houses": []}))
@@ -805,6 +829,7 @@ class Threaded(socketserver.ThreadingMixIn, socketserver.TCPServer):
 def main(args):
     (DATA / "jobs").mkdir(parents=True, exist_ok=True)
     seed()
+    hssd_extras()
     adopt()
 
     with Threaded(("", args.port), Lab) as server:

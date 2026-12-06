@@ -1,0 +1,1668 @@
+{
+ "translation_origin": "asset_local",
+ "default_lighting": "",
+ "navmesh_instance": "",
+ "object_instances": [
+  {
+   "template_name": "1363704ef1a2dc37a27d347b2af3bd79772a1423",
+   "translation": [
+    -12.466,
+    4.172325134277344e-07,
+    -7.359
+   ],
+   "motion_type": "static"
+  },
+  {
+   "template_name": "4f4dc83733f276205742a9248af1b17c0d37d594",
+   "translation": [
+    -12.927,
+    2.8000001,
+    -9.746
+   ],
+   "rotation": [
+    0.7071068,
+    0.0,
+    -0.7071067,
+    0.0
+   ],
+   "motion_type": "static"
+  },
+  {
+   "template_name": "015ae9b8de4de0be8a2c276c15869fa381923022",
+   "translation": [
+    -16.948,
+    1.7000005,
+    -10.867
+   ],
+   "rotation": [
+    0.7071068,
+    0.7071067,
+    0.0,
+    0.0
+   ],
+   "motion_type": "static"
+  },
+  {
+   "template_name": "0c14c132672f293310432d06c89d503657210f0d",
+   "translation": [
+    -15.619,
+    4.76837158203125e-07,
+    -7.966
+   ],
+   "rotation": [
+    0.7071068,
+    0.0,
+    0.7071067,
+    0.0
+   ],
+   "motion_type": "static"
+  },
+  {
+   "template_name": "0c14c132672f293310432d06c89d503657210f0d",
+   "translation": [
+    -15.617,
+    5.066394805908203e-07,
+    -8.536
+   ],
+   "rotation": [
+    0.7071068,
+    0.0,
+    0.7071067,
+    0.0
+   ],
+   "motion_type": "static"
+  },
+  {
+   "template_name": "0c14c132672f293310432d06c89d503657210f0d",
+   "translation": [
+    -15.611,
+    5.364418029785156e-07,
+    -9.115
+   ],
+   "rotation": [
+    0.7071068,
+    0.0,
+    0.7071067,
+    0.0
+   ],
+   "motion_type": "static"
+  },
+  {
+   "template_name": "f4a45868e5b9f545314d1b123a4b68f4458ba1f2",
+   "translation": [
+    -16.948,
+    6.258487701416016e-07,
+    -10.482
+   ],
+   "motion_type": "static"
+  },
+  {
+   "template_name": "1bb66668829970ef66295bb7e8b946b6974b55ca",
+   "translation": [
+    -12.973,
+    6.258487701416016e-07,
+    -10.497
+   ],
+   "rotation": [
+    0.7071068,
+    0.0,
+    -0.7071067,
+    0.0
+   ],
+   "motion_type": "static"
+  },
+  {
+   "template_name": "1bb66668829970ef66295bb7e8b946b6974b55ca",
+   "translation": [
+    -12.973,
+    6.258487701416016e-07,
+    -10.697
+   ],
+   "rotation": [
+    0.7071068,
+    0.0,
+    -0.7071067,
+    0.0
+   ],
+   "motion_type": "static"
+  },
+  {
+   "template_name": "7296cba85cfaf0ab1733eca053ca054eeae8afb6",
+   "translation": [
+    -15.794,
+    1.7500002,
+    -5.02
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.7071068,
+    -0.7071067
+   ],
+   "motion_type": "static"
+  },
+  {
+   "template_name": "73cae0c00c31e895cbf8c6ac2bcc3ce718d03b21",
+   "translation": [
+    -5.01,
+    0.7400003,
+    -6.617
+   ],
+   "rotation": [
+    -0.0529463,
+    0.0,
+    0.9985973,
+    0.0
+   ],
+   "motion_type": "static"
+  },
+  {
+   "template_name": "67666ce1019ebc977deca75006e62555d108cbf8",
+   "translation": [
+    -17.183,
+    0.5597407,
+    -12.821
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    1.0,
+    0.0
+   ],
+   "motion_type": "static"
+  },
+  {
+   "template_name": "d46d68c38dd2d64388be98b66b665b7db512f1ab",
+   "translation": [
+    -10.092,
+    6.258487701416016e-07,
+    -10.472
+   ],
+   "motion_type": "static"
+  },
+  {
+   "template_name": "de47820f2dc539102408f43243369f2a952b7b2f",
+   "translation": [
+    -13.974,
+    5.066394805908203e-07,
+    -5.97
+   ],
+   "rotation": [
+    0.7071068,
+    0.0,
+    0.7071067,
+    0.0
+   ],
+   "motion_type": "static"
+  },
+  {
+   "template_name": "8e92add4e92d62f3ba081781873b0b3fb3de021d",
+   "translation": [
+    -13.37,
+    8.940696716308594e-07,
+    -15.633
+   ],
+   "rotation": [
+    0.7071068,
+    0.0,
+    -0.7071067,
+    0.0
+   ],
+   "motion_type": "static"
+  },
+  {
+   "template_name": "c39dc0b9f1bb9173e74c1842874690e236dc5f40",
+   "translation": [
+    -16.623,
+    1.5911206,
+    -11.017
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.7071068,
+    -0.7071067
+   ],
+   "motion_type": "static"
+  },
+  {
+   "template_name": "bc6c8a3e519467676740e364525104805f91be7a_part_2",
+   "translation": [
+    -6.374,
+    1.6173211,
+    -5.02
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.7071068,
+    -0.7071067
+   ],
+   "motion_type": "static"
+  },
+  {
+   "template_name": "bc6c8a3e519467676740e364525104805f91be7a_part_3",
+   "translation": [
+    -6.688,
+    1.71607,
+    -5.262
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.7071068,
+    -0.7071067
+   ],
+   "motion_type": "static"
+  },
+  {
+   "template_name": "1d438cf2a0be5706ffdbd1489fbfb27f712589a0",
+   "translation": [
+    -15.51,
+    1.5950006,
+    -16.058
+   ],
+   "rotation": [
+    0.7071068,
+    0.7071067,
+    0.0,
+    0.0
+   ],
+   "motion_type": "static",
+   "non_uniform_scale": [
+    2.5115242,
+    0.9999998,
+    2.2540466
+   ]
+  },
+  {
+   "template_name": "ab05e0ea6aa3801d378abbbc54a269212303822a",
+   "translation": [
+    -13.706,
+    1.6500002,
+    -5.02
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.7071068,
+    -0.7071067
+   ],
+   "motion_type": "static"
+  },
+  {
+   "template_name": "b695338d64fbf943ad64f49d510d8399245708d0",
+   "translation": [
+    -9.849,
+    2.8000001,
+    -6.265
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    1.0,
+    0.0
+   ],
+   "motion_type": "static"
+  },
+  {
+   "template_name": "b695338d64fbf943ad64f49d510d8399245708d0",
+   "translation": [
+    -11.849,
+    2.8000001,
+    -6.265
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    1.0,
+    0.0
+   ],
+   "motion_type": "static"
+  },
+  {
+   "template_name": "b695338d64fbf943ad64f49d510d8399245708d0",
+   "translation": [
+    -7.849,
+    2.8000001,
+    -6.265
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    1.0,
+    0.0
+   ],
+   "motion_type": "static"
+  },
+  {
+   "template_name": "b695338d64fbf943ad64f49d510d8399245708d0",
+   "translation": [
+    -10.745,
+    2.8000004,
+    -9.264
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    1.0,
+    0.0
+   ],
+   "motion_type": "static"
+  },
+  {
+   "template_name": "d9a2866b5b36ed12b7aff0769e5f1066e7417774",
+   "translation": [
+    -17.66,
+    3.8743019104003906e-07,
+    -6.44
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    1.0,
+    0.0
+   ],
+   "motion_type": "static"
+  },
+  {
+   "template_name": "183de9f61a9c362d58ac340058ecddc54da18809",
+   "translation": [
+    -10.453,
+    3.2782554626464844e-07,
+    -5.259
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    1.0,
+    0.0
+   ],
+   "motion_type": "static"
+  },
+  {
+   "template_name": "c62509f7f96cb4c6d1d6b23b585fe911983ddfd1",
+   "translation": [
+    -15.503,
+    8.493661880493164e-07,
+    -14.356
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    1.0,
+    0.0
+   ],
+   "motion_type": "static"
+  },
+  {
+   "template_name": "a3037f0f7fbe458c01e019a5db8c4d9914ed0f10",
+   "translation": [
+    -5.172,
+    1.6983705,
+    -10.867
+   ],
+   "rotation": [
+    0.7071068,
+    0.7071067,
+    0.0,
+    0.0
+   ],
+   "motion_type": "static"
+  },
+  {
+   "template_name": "84ec73df1d73e318c129fe1e41f417f7376f9e78",
+   "translation": [
+    -7.835,
+    1.6983705,
+    -10.867
+   ],
+   "rotation": [
+    0.7071068,
+    0.7071067,
+    0.0,
+    0.0
+   ],
+   "motion_type": "static"
+  },
+  {
+   "template_name": "27f0693e994d95f0e728ac4360c0dcbdbaf29d14",
+   "translation": [
+    -4.254,
+    1.4685604,
+    -8.593
+   ],
+   "rotation": [
+    -0.5,
+    -0.5,
+    0.5,
+    -0.4999999
+   ],
+   "motion_type": "static"
+  },
+  {
+   "template_name": "6b72541c4a983863be92d0c603846ca9e1792ad1",
+   "translation": [
+    -8.55,
+    5.364418029785156e-07,
+    -9.245
+   ],
+   "rotation": [
+    0.7071068,
+    0.0,
+    0.7071067,
+    0.0
+   ],
+   "motion_type": "static"
+  },
+  {
+   "template_name": "a34eb58d8e8c6c14548c4d3b915eed8b124dbd63",
+   "translation": [
+    -12.973,
+    5.662441253662109e-07,
+    -9.746
+   ],
+   "rotation": [
+    0.7071068,
+    0.0,
+    -0.7071067,
+    0.0
+   ],
+   "motion_type": "static"
+  },
+  {
+   "template_name": "924c97c4257c0bc594577391d0c32aa36adfff2f",
+   "translation": [
+    -9.195,
+    1.3000003,
+    -7.378
+   ],
+   "motion_type": "static"
+  },
+  {
+   "template_name": "34170a3abede075d1e15942197394d95ee063bf7",
+   "translation": [
+    -9.216,
+    0.0010005,
+    -7.989
+   ],
+   "rotation": [
+    0.7071068,
+    0.0,
+    0.7071067,
+    0.0
+   ],
+   "motion_type": "static"
+  },
+  {
+   "template_name": "4c5ce521bec71f4b040ca4ccdd2f8e1f7652dc2a",
+   "translation": [
+    -10.094,
+    0.6300005,
+    -10.809
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    1.0,
+    0.0
+   ],
+   "motion_type": "static"
+  },
+  {
+   "template_name": "ef869ab4f9509c95898f831ff810bec753ab871f_part_4",
+   "translation": [
+    -19.318,
+    0.8414686,
+    -12.506
+   ],
+   "rotation": [
+    0.7071068,
+    0.0,
+    0.7071067,
+    0.0
+   ],
+   "motion_type": "static"
+  },
+  {
+   "template_name": "ef869ab4f9509c95898f831ff810bec753ab871f_part_5",
+   "translation": [
+    -19.319,
+    0.5038188,
+    -12.305
+   ],
+   "rotation": [
+    0.7071068,
+    0.0,
+    0.7071067,
+    0.0
+   ],
+   "motion_type": "static"
+  },
+  {
+   "template_name": "ef869ab4f9509c95898f831ff810bec753ab871f_part_38",
+   "translation": [
+    -19.318,
+    7.152557373046875e-07,
+    -12.182
+   ],
+   "rotation": [
+    0.7071068,
+    0.0,
+    0.7071067,
+    0.0
+   ],
+   "motion_type": "static"
+  },
+  {
+   "template_name": "8d05088e19ee677c0e12018771bf4aae3edefac1",
+   "translation": [
+    -14.842,
+    2.8000001,
+    -8.528
+   ],
+   "rotation": [
+    0.7071068,
+    0.0,
+    0.7071067,
+    0.0
+   ],
+   "motion_type": "static"
+  },
+  {
+   "template_name": "8d05088e19ee677c0e12018771bf4aae3edefac1",
+   "translation": [
+    -14.842,
+    2.8000006,
+    -9.285
+   ],
+   "rotation": [
+    0.7071068,
+    0.0,
+    0.7071067,
+    0.0
+   ],
+   "motion_type": "static"
+  },
+  {
+   "template_name": "a1df429dfce559731be5c2dbcae1b8073cdd8e1f",
+   "translation": [
+    -5.376,
+    3.5762786865234375e-07,
+    -6.129
+   ],
+   "rotation": [
+    0.9238795,
+    0.0,
+    0.3826834,
+    0.0
+   ],
+   "motion_type": "static"
+  },
+  {
+   "template_name": "52b9fa711a6deed35c45d2776631f03fb075858f",
+   "translation": [
+    -12.41,
+    5.21540641784668e-07,
+    -8.87
+   ],
+   "motion_type": "static"
+  },
+  {
+   "template_name": "6be10e64bffa1946ba2f1ba623d6a92ecede2cbf",
+   "translation": [
+    -17.183,
+    7.748603820800781e-07,
+    -12.821
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    1.0,
+    0.0
+   ],
+   "motion_type": "static"
+  },
+  {
+   "template_name": "e0486f8e03441481436254ea00d35fed866c68d3",
+   "translation": [
+    -15.453,
+    9.5367431640625e-07,
+    -15.832
+   ],
+   "motion_type": "static"
+  },
+  {
+   "template_name": "63f1092365918e9da7368dd69be88012b30ca145",
+   "translation": [
+    -12.032,
+    5.960464477539062e-07,
+    -10.351
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    1.0,
+    0.0
+   ],
+   "motion_type": "static",
+   "non_uniform_scale": [
+    1.0860768,
+    0.9999998,
+    1.1174492
+   ]
+  },
+  {
+   "template_name": "f05bd29fb90510885dfdcd048dd7af8234dd7d01",
+   "translation": [
+    -6.204,
+    4.76837158203125e-07,
+    -7.33
+   ],
+   "motion_type": "static"
+  },
+  {
+   "template_name": "4bc70f82b71353ef76b6fb89c5388d1241a15e11",
+   "translation": [
+    -10.453,
+    1.7000002,
+    -5.02
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.7071068,
+    -0.7071067
+   ],
+   "motion_type": "static"
+  },
+  {
+   "template_name": "03e195f8bd27ffb3982ccb69dcab98d53f3f6920",
+   "translation": [
+    -16.111,
+    2.8000004,
+    -8.982
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    1.0,
+    0.0
+   ],
+   "motion_type": "static"
+  },
+  {
+   "template_name": "03e195f8bd27ffb3982ccb69dcab98d53f3f6920",
+   "translation": [
+    -18.111,
+    2.8000004,
+    -8.982
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    1.0,
+    0.0
+   ],
+   "motion_type": "static"
+  },
+  {
+   "template_name": "03e195f8bd27ffb3982ccb69dcab98d53f3f6920",
+   "translation": [
+    -14.111,
+    2.8000004,
+    -8.982
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    1.0,
+    0.0
+   ],
+   "motion_type": "static"
+  },
+  {
+   "template_name": "800f42a04a677e79c61400b604ccc278347d5737",
+   "translation": [
+    -12.348,
+    4.76837158203125e-07,
+    -8.228
+   ],
+   "rotation": [
+    0.7071068,
+    0.0,
+    0.7071067,
+    0.0
+   ],
+   "motion_type": "static"
+  },
+  {
+   "template_name": "fdf7479cc9da8f4486359f66965869b5c58c74ed",
+   "translation": [
+    -12.673,
+    2.0750005,
+    -9.142
+   ],
+   "rotation": [
+    -0.5,
+    -0.5,
+    0.5,
+    -0.4999999
+   ],
+   "motion_type": "static"
+  },
+  {
+   "template_name": "fdf7479cc9da8f4486359f66965869b5c58c74ed",
+   "translation": [
+    -12.673,
+    2.0750005,
+    -10.447
+   ],
+   "rotation": [
+    -0.5,
+    -0.5,
+    0.5,
+    -0.4999999
+   ],
+   "motion_type": "static"
+  },
+  {
+   "template_name": "ccf3f0ee76dd2263f77ad90a7cec59da84e047c8",
+   "translation": [
+    -19.249,
+    4.76837158203125e-07,
+    -8.795
+   ],
+   "rotation": [
+    0.7071068,
+    0.0,
+    0.7071067,
+    0.0
+   ],
+   "motion_type": "static"
+  },
+  {
+   "template_name": "8750ca4725e0059dfa5d57740e3aafd69911ba12",
+   "translation": [
+    -8.552,
+    5.960464477539062e-07,
+    -10.281
+   ],
+   "rotation": [
+    0.7071068,
+    0.0,
+    0.7071067,
+    0.0
+   ],
+   "motion_type": "static"
+  },
+  {
+   "template_name": "11197c522faac322f1118db8636104856bd7c9bf",
+   "translation": [
+    -4.448,
+    0.8191504,
+    -9.081
+   ],
+   "rotation": [
+    0.7071068,
+    0.0,
+    -0.7071067,
+    0.0
+   ],
+   "motion_type": "static"
+  },
+  {
+   "template_name": "f6fcc984009f9416729641d35f0151295d0619ee",
+   "translation": [
+    -5.173,
+    2.8000004,
+    -10.599
+   ],
+   "motion_type": "static"
+  },
+  {
+   "template_name": "f6fcc984009f9416729641d35f0151295d0619ee",
+   "translation": [
+    -7.836,
+    2.8000004,
+    -10.599
+   ],
+   "motion_type": "static"
+  },
+  {
+   "template_name": "3fc77979a4622ac665589e79822641ba6b7aa66f",
+   "translation": [
+    -5.173,
+    6.258487701416016e-07,
+    -10.599
+   ],
+   "motion_type": "static"
+  },
+  {
+   "template_name": "3fc77979a4622ac665589e79822641ba6b7aa66f",
+   "translation": [
+    -7.836,
+    6.258487701416016e-07,
+    -10.599
+   ],
+   "motion_type": "static"
+  },
+  {
+   "template_name": "db74ce14813eb0d5c54c8992806b22fb846ee34c",
+   "translation": [
+    -12.973,
+    5.364418029785156e-07,
+    -8.896
+   ],
+   "rotation": [
+    0.7071068,
+    0.0,
+    -0.7071067,
+    0.0
+   ],
+   "motion_type": "static"
+  },
+  {
+   "template_name": "c624e2fa4f1d962515c51ffbb2e1d20c7b5cc560",
+   "translation": [
+    -13.085,
+    1.9015002,
+    -5.02
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.7071068,
+    -0.7071067
+   ],
+   "motion_type": "static"
+  },
+  {
+   "template_name": "b5ac5dd1dc346152f1a07d3e40e665de05095852",
+   "translation": [
+    -12.927,
+    7.450580596923828e-07,
+    -12.42
+   ],
+   "rotation": [
+    0.7071068,
+    0.0,
+    -0.7071067,
+    0.0
+   ],
+   "motion_type": "static"
+  },
+  {
+   "template_name": "eb6a73a8cbd7df887187a2b9fad7fae1e5753d93",
+   "translation": [
+    -12.973,
+    4.76837158203125e-07,
+    -7.996
+   ],
+   "rotation": [
+    0.7071068,
+    0.0,
+    -0.7071067,
+    0.0
+   ],
+   "motion_type": "static"
+  },
+  {
+   "template_name": "986d7ca749662bad0c2c59c4cdd1129247728d69",
+   "translation": [
+    -6.504,
+    2.0762104,
+    -10.862
+   ],
+   "rotation": [
+    0.7071068,
+    0.7071067,
+    0.0,
+    0.0
+   ],
+   "motion_type": "static"
+  },
+  {
+   "template_name": "dfa7a62e5be41b97c5f2e2fc372c6a2a54264ec1",
+   "translation": [
+    -15.603,
+    7.748603820800781e-07,
+    -12.771
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    1.0,
+    0.0
+   ],
+   "motion_type": "static"
+  },
+  {
+   "template_name": "063168a53d4fa2422c8ddb49959bcbcd7b598402",
+   "translation": [
+    -5.12,
+    3.655441105365753e-07,
+    -6.13
+   ],
+   "motion_type": "static"
+  },
+  {
+   "template_name": "03f6741a77ff5522231bdf85e92fa0b7f81ac06e",
+   "translation": [
+    -9.254,
+    5.960464477539062e-07,
+    -9.309
+   ],
+   "rotation": [
+    0.7071068,
+    0.0,
+    -0.7071067,
+    0.0
+   ],
+   "motion_type": "static"
+  },
+  {
+   "template_name": "0245ea7e27dca7c58b0fbf3f5bfc5eb1de3abd09",
+   "translation": [
+    -15.553,
+    8.558854460716248e-07,
+    -14.356
+   ],
+   "motion_type": "static"
+  },
+  {
+   "template_name": "0f91e09e7aaa94072daa3be9f4f09b9d60f600b8",
+   "translation": [
+    -18.819,
+    6.258487701416016e-07,
+    -10.72
+   ],
+   "motion_type": "static"
+  },
+  {
+   "template_name": "18c70042058e30b46be5c8f856f215bb78377f2c",
+   "translation": [
+    -15.605,
+    8.940696716308594e-07,
+    -12.206
+   ],
+   "rotation": [
+    0.9998933,
+    0.0,
+    -0.0146014,
+    0.0
+   ],
+   "motion_type": "static"
+  },
+  {
+   "template_name": "1a3975bbd2e01e0ee0e1dd01a204bfc39dac32fc",
+   "translation": [
+    -13.318,
+    8.642673492431641e-07,
+    -14.306
+   ],
+   "rotation": [
+    0.7071068,
+    0.0,
+    -0.7071067,
+    0.0
+   ],
+   "motion_type": "static"
+  },
+  {
+   "template_name": "a2019b85453656ac64d641ff7098bc79598089e8",
+   "translation": [
+    -18.836,
+    3.5762786865234375e-07,
+    -6.44
+   ],
+   "rotation": [
+    0.7071068,
+    0.0,
+    0.7071067,
+    0.0
+   ],
+   "motion_type": "static"
+  },
+  {
+   "template_name": "a2019b85453656ac64d641ff7098bc79598089e8",
+   "translation": [
+    -16.484,
+    3.5762786865234375e-07,
+    -6.44
+   ],
+   "rotation": [
+    0.7071068,
+    0.0,
+    -0.7071067,
+    0.0
+   ],
+   "motion_type": "static"
+  },
+  {
+   "template_name": "26c38871b1ff2736109edd0ccac7858c95ac3e49",
+   "translation": [
+    -18.128,
+    4.172325134277344e-07,
+    -7.134
+   ],
+   "motion_type": "static"
+  },
+  {
+   "template_name": "26c38871b1ff2736109edd0ccac7858c95ac3e49",
+   "translation": [
+    -17.192,
+    4.172325134277344e-07,
+    -7.134
+   ],
+   "motion_type": "static"
+  },
+  {
+   "template_name": "26c38871b1ff2736109edd0ccac7858c95ac3e49",
+   "translation": [
+    -17.192,
+    3.5762786865234375e-07,
+    -5.746
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    1.0,
+    0.0
+   ],
+   "motion_type": "static"
+  },
+  {
+   "template_name": "26c38871b1ff2736109edd0ccac7858c95ac3e49",
+   "translation": [
+    -18.128,
+    3.5762786865234375e-07,
+    -5.746
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    1.0,
+    0.0
+   ],
+   "motion_type": "static"
+  },
+  {
+   "template_name": "a5d89c779d988acf9d344e5b0fd0952cb90c0a4a",
+   "translation": [
+    -6.504,
+    5.383044481277466e-07,
+    -9.031
+   ],
+   "motion_type": "static"
+  },
+  {
+   "template_name": "0b66f086c925b3c5b087b2149b23295d74a12fb1",
+   "translation": [
+    -4.594,
+    0.8191503,
+    -8.86
+   ],
+   "rotation": [
+    0.7071068,
+    0.0,
+    -0.7071067,
+    0.0
+   ],
+   "motion_type": "static"
+  },
+  {
+   "template_name": "1ab37dd4718602cf2b6f55270f0253e1ecd0a7d0",
+   "translation": [
+    -12.93,
+    0.9647107,
+    -11.74
+   ],
+   "rotation": [
+    0.7071068,
+    0.0,
+    -0.7071067,
+    0.0
+   ],
+   "motion_type": "static"
+  },
+  {
+   "template_name": "69ed26faa8d3253125e831d78fde303fc0a3f62c",
+   "translation": [
+    -12.376,
+    2.980232238769531e-07,
+    -5.149
+   ],
+   "rotation": [
+    0.7071068,
+    0.0,
+    -0.7071067,
+    0.0
+   ],
+   "motion_type": "static"
+  },
+  {
+   "template_name": "a1df437d263e5758c23e6653d365e0fdcc81ad31",
+   "translation": [
+    -13.066,
+    1.0600003,
+    -5.02
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.7071068,
+    -0.7071067
+   ],
+   "motion_type": "static"
+  },
+  {
+   "template_name": "a980ba02a55b4f8bd67d9e1c6dc2231679bc82c9",
+   "translation": [
+    -4.665,
+    0.7400003,
+    -6.739
+   ],
+   "rotation": [
+    0.9299719,
+    0.0,
+    0.3676304,
+    0.0
+   ],
+   "motion_type": "static"
+  },
+  {
+   "template_name": "6aa6b20a49e05ab2cddb6899406ff752bd8d4e61",
+   "translation": [
+    -4.808,
+    4.172325134277344e-07,
+    -7.203
+   ],
+   "rotation": [
+    0.7071068,
+    0.0,
+    -0.7071067,
+    0.0
+   ],
+   "motion_type": "static"
+  },
+  {
+   "template_name": "1197126f20af28831340ff4e55039430ce711a31",
+   "translation": [
+    -4.612,
+    3.129243850708008e-07,
+    -5.177
+   ],
+   "rotation": [
+    0.7071068,
+    0.0,
+    -0.7071067,
+    0.0
+   ],
+   "motion_type": "static"
+  },
+  {
+   "template_name": "f1b26d26f03db8b784b3fbc0ccdef3bbc080069a",
+   "translation": [
+    -9.887,
+    0.9763003,
+    -7.661
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.7071068,
+    -0.7071067
+   ],
+   "motion_type": "static"
+  },
+  {
+   "template_name": "90bc63fa89c2db5fbaafad4dcc1614e801fcc4b6",
+   "translation": [
+    -12.973,
+    5.960464477539062e-07,
+    -10.197
+   ],
+   "rotation": [
+    0.7071068,
+    0.0,
+    -0.7071067,
+    0.0
+   ],
+   "motion_type": "static"
+  },
+  {
+   "template_name": "bcc2d2bda9532b1fd0f5a0501cdf5a8eab47862b",
+   "translation": [
+    -13.085,
+    1.4605002,
+    -5.02
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.7071068,
+    -0.7071067
+   ],
+   "motion_type": "static"
+  },
+  {
+   "template_name": "aee5b09c6ec3331b898f991b11b84e451199251e",
+   "translation": [
+    -15.753,
+    2.8500006,
+    -14.356
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    1.0,
+    0.0
+   ],
+   "motion_type": "static"
+  },
+  {
+   "template_name": "8e5194ea2c796c09de74b07a3b02569a9ed8b003",
+   "translation": [
+    -4.254,
+    1.7000002,
+    -6.265
+   ],
+   "rotation": [
+    -0.5,
+    -0.5,
+    0.5,
+    -0.4999999
+   ],
+   "motion_type": "static"
+  },
+  {
+   "template_name": "e005cbb7de96d0ab84ceb9d2dd6ed418e2bcc17e",
+   "translation": [
+    -17.388,
+    8.642673492431641e-07,
+    -14.356
+   ],
+   "rotation": [
+    0.7071068,
+    0.0,
+    0.7071067,
+    0.0
+   ],
+   "motion_type": "static"
+  },
+  {
+   "template_name": "fe2f537712c8741402437354c5a6c63dc3332f35",
+   "translation": [
+    -10.161,
+    4.6193599700927734e-07,
+    -7.719
+   ],
+   "motion_type": "static"
+  },
+  {
+   "template_name": "adc3aaea6b4bf09f853a3844655b98af8c6af2a6",
+   "translation": [
+    -19.218,
+    2.980232238769531e-07,
+    -5.324
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    1.0,
+    0.0
+   ],
+   "motion_type": "static"
+  },
+  {
+   "template_name": "5e60836dcd1cda51a634fc116b9d86eaf884cd28",
+   "translation": [
+    -19.249,
+    4.76837158203125e-07,
+    -8.295
+   ],
+   "rotation": [
+    0.7071068,
+    0.0,
+    0.7071067,
+    0.0
+   ],
+   "motion_type": "static"
+  },
+  {
+   "template_name": "5b61a5bb930b6d858826813b245859e1f562658d",
+   "translation": [
+    -12.523,
+    1.2701404,
+    -9.508
+   ],
+   "rotation": [
+    0.4999999,
+    0.4999999,
+    0.5,
+    -0.5
+   ],
+   "motion_type": "static"
+  },
+  {
+   "template_name": "2efebdcc1ba9514b0deb0dfb05951341432bd26a",
+   "translation": [
+    -4.869,
+    0.7400003,
+    -6.029
+   ],
+   "rotation": [
+    0.7071068,
+    0.0,
+    -0.7071067,
+    0.0
+   ],
+   "motion_type": "static"
+  },
+  {
+   "template_name": "c5fe7eaaa71f5cc7e2bc468d56bbdd3685b24224",
+   "translation": [
+    -4.521,
+    5.066394805908203e-07,
+    -8.661
+   ],
+   "rotation": [
+    0.7071068,
+    0.0,
+    -0.7071067,
+    0.0
+   ],
+   "motion_type": "static"
+  },
+  {
+   "template_name": "09843c7d1af4d42f2c34c69e80992049361770dd",
+   "translation": [
+    -12.996,
+    9.238719940185547e-07,
+    -15.401
+   ],
+   "rotation": [
+    0.7071068,
+    0.0,
+    -0.7071067,
+    0.0
+   ],
+   "motion_type": "static"
+  },
+  {
+   "template_name": "9ff0e2c2b2d7081e92f2ee4fb21a48a483b5f1d9",
+   "translation": [
+    -18.375,
+    5.960464477539062e-07,
+    -10.49
+   ],
+   "motion_type": "static"
+  },
+  {
+   "template_name": "6390cbe813d8715d580974eaeb12cc14716ae9bd",
+   "translation": [
+    -9.849,
+    1.7000002,
+    -7.51
+   ],
+   "rotation": [
+    0.7071068,
+    0.7071067,
+    0.0,
+    0.0
+   ],
+   "motion_type": "static"
+  },
+  {
+   "template_name": "704be01f7db2f73ed7ef831d13b24a1bbadc8341",
+   "translation": [
+    -17.278,
+    2.8000001,
+    -6.44
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    1.0,
+    0.0
+   ],
+   "motion_type": "static"
+  },
+  {
+   "template_name": "704be01f7db2f73ed7ef831d13b24a1bbadc8341",
+   "translation": [
+    -18.042,
+    2.8000001,
+    -6.44
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    1.0,
+    0.0
+   ],
+   "motion_type": "static"
+  },
+  {
+   "template_name": "704be01f7db2f73ed7ef831d13b24a1bbadc8341",
+   "translation": [
+    -17.278,
+    2.8000001,
+    -6.44
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    1.0,
+    0.0
+   ],
+   "motion_type": "static"
+  },
+  {
+   "template_name": "704be01f7db2f73ed7ef831d13b24a1bbadc8341",
+   "translation": [
+    -18.042,
+    2.8000001,
+    -6.44
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    1.0,
+    0.0
+   ],
+   "motion_type": "static"
+  },
+  {
+   "template_name": "4f89b3cd70cb8d85fa7e9f050ea71aed1c3d80cb",
+   "translation": [
+    -9.522,
+    4.172325134277344e-07,
+    -7.31
+   ],
+   "motion_type": "static"
+  },
+  {
+   "template_name": "a0ab0f0d7974fcdc0eafd46ab094a5ed9351d26c",
+   "translation": [
+    -12.673,
+    2.0750005,
+    -8.494
+   ],
+   "rotation": [
+    -0.5,
+    -0.5,
+    0.5,
+    -0.4999999
+   ],
+   "motion_type": "static"
+  },
+  {
+   "template_name": "602cdcd92744d0f17ced70fadc44d7c3fe25c831",
+   "translation": [
+    -4.887,
+    3.5762786865234375e-07,
+    -6.13
+   ],
+   "rotation": [
+    0.7071068,
+    0.0,
+    -0.7071067,
+    0.0
+   ],
+   "motion_type": "static"
+  },
+  {
+   "template_name": "9fa35b1e57472e0f1be4cd0d11efd14ff1237164",
+   "translation": [
+    -6.523,
+    5.960464477539062e-07,
+    -9.796
+   ],
+   "motion_type": "static"
+  },
+  {
+   "template_name": "4149-1",
+   "translation": [
+    -17.676,
+    1.4500002,
+    -4.945
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    1.0,
+    0.0
+   ],
+   "motion_type": "static",
+   "non_uniform_scale": [
+    -1.0,
+    0.9999998,
+    0.9999998
+   ]
+  },
+  {
+   "template_name": "3757-0",
+   "translation": [
+    -8.371,
+    1.4500002,
+    -4.945
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    1.0,
+    0.0
+   ],
+   "motion_type": "static",
+   "non_uniform_scale": [
+    -1.0,
+    0.9999998,
+    0.9999998
+   ]
+  },
+  {
+   "template_name": "3752-0",
+   "translation": [
+    -4.179,
+    1.4500005,
+    -9.829
+   ],
+   "rotation": [
+    0.7071068,
+    0.0,
+    -0.7071067,
+    0.0
+   ],
+   "motion_type": "static",
+   "non_uniform_scale": [
+    -0.9999998,
+    0.9999998,
+    0.9999998
+   ]
+  },
+  {
+   "template_name": "220-34",
+   "translation": [
+    -19.623,
+    1.6650006,
+    -14.349
+   ],
+   "rotation": [
+    0.7071067,
+    0.0,
+    0.7071067,
+    0.0
+   ],
+   "motion_type": "static",
+   "non_uniform_scale": [
+    -0.9999998,
+    0.9999998,
+    0.9999998
+   ]
+  },
+  {
+   "template_name": "219-26",
+   "translation": [
+    -12.598,
+    1.6350007,
+    -14.522
+   ],
+   "rotation": [
+    0.7071068,
+    0.0,
+    -0.7071067,
+    0.0
+   ],
+   "motion_type": "static",
+   "non_uniform_scale": [
+    -0.9999998,
+    0.9999998,
+    0.9999998
+   ]
+  },
+  {
+   "template_name": "3755-0",
+   "translation": [
+    -12.598,
+    1.8400006,
+    -12.421
+   ],
+   "rotation": [
+    0.7071068,
+    0.0,
+    -0.7071067,
+    0.0
+   ],
+   "motion_type": "static",
+   "non_uniform_scale": [
+    -0.9999998,
+    0.9999998,
+    0.9999998
+   ]
+  },
+  {
+   "template_name": "209-2",
+   "translation": [
+    -18.005,
+    1.1200009,
+    -16.133
+   ],
+   "motion_type": "static",
+   "non_uniform_scale": [
+    -1.0,
+    0.9999998,
+    0.9999998
+   ]
+  }
+ ],
+ "articulated_object_instances": [],
+ "stage_instance": {
+  "template_name": "stages/103997424_171030444",
+  "motion_type": "static"
+ },
+ "user_defined": {
+  "scene_filter_file": "scene_filter_files/103997424_171030444.rec_filter.json"
+ }
+}
