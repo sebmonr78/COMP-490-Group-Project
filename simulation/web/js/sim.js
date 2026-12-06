@@ -775,8 +775,9 @@ function showDrone(got) {
 
   $("#droneState").textContent = state;
   $("#droneMore").textContent = more;
-  $("#open3d").disabled = seeing || (!!r.alive && !landed) || !!got.elsewhere?.length;
-  $("#open3d").title = seeing ? "The 3D view is open: its window is on your screen"
+  $("#open3d").disabled = got.habitat === false || seeing || (!!r.alive && !landed) || !!got.elsewhere?.length;
+  $("#open3d").title = got.habitat === false ? "The 3D view needs the Habitat simulator set up on this computer"
+    : seeing ? "The 3D view is open: its window is on your screen"
     : r.alive && !landed ? "The drone is flying in it now: its own window shows it. Free again once it lands."
     : landed ? "The house in the simulator, in 3D, while the map is made (it builds a little slower meanwhile)"
     : "The house in the simulator, in 3D: fly the drone round by hand. What you move here moves there.";

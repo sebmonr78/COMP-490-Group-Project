@@ -196,6 +196,7 @@ def state():
             "docks": {h["id"]: dock_of(h["scene"]) for h in houses["houses"]},
             "running": {"what": running["what"], "alive": alive, "since": running["since"], "job": job},
             "viewer": {"alive": seeing, "house": viewer["house"] if seeing else None},
+            "habitat": HAS_HABITAT,
             "elsewhere": [] if alive or seeing else others_running()[:3]}
 
 

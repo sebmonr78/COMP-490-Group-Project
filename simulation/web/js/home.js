@@ -221,6 +221,7 @@ async function go(where, extra = {}) {
   else if (where === "env") { show("env"); await openEnv(extra.home, extra.scan); }
   else if (where === "new" || where === "new-fresh" || where === "new-existing") {
     if (scanJob() && state.running?.alive) return openMission();
+    if (state.habitat === false) return noHabitat();
     if (!droneReady()) return needDrone();
     startWizard(where === "new" ? null : where === "new-fresh" ? "fresh" : "existing", extra.home);
     show("new");
@@ -1193,6 +1194,7 @@ addEventListener("resize", () => { size(); drawLive(); drawLiveMap(); if (wiz.fl
 $("#emptyScan").addEventListener("click", () => go("new-existing"));
 $("#envRescan").addEventListener("click", () => {
   if (scanJob() && state.running?.alive) return openMission();
+  if (state.habitat === false) return noHabitat();
   if (!droneReady()) return needDrone();
   startWizard("existing", state.home.id);
   show("new");
@@ -1836,6 +1838,7 @@ function noteRunning(got) {
   const going = !!(got.running?.alive && job);
   const busy = got.running?.alive || got.elsewhere?.length > 0;
   if (got.docks) state.docks = got.docks;
+  if (got.habitat !== undefined) state.habitat = got.habitat;
 
   // The menu's line about the drone.
   const stage = job ? STAGE[job.step] : null;
@@ -2361,6 +2364,13 @@ async function pollDrone() {
     drone.got = await api("/api/drone");
   } catch { return; }
   paintDrone();
+}
+
+// A computer without the simulator: the maps can be looked at, not made.
+function noHabitat() {
+  askUser("Scanning needs the simulator", "The drone flies in the Habitat simulator, which is not set up on this "
+          + "computer (see simulation/README.md).\n\nYou can still look at every scan, compare them, rename and delete.",
+          "OK", false);
 }
 
 function needDrone() {
