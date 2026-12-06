@@ -43,14 +43,17 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 SIM = HERE.parent
 WEB = SIM / "web" / "data"
-SD = Path.home() / "delta-speedtest"
-SP = SD / "splat"
-HABITAT_PY = Path.home() / "miniconda3/envs/habitat/bin/python"
+sys.path.insert(0, str(SIM / "scan"))
+import where  # noqa: E402  (scan/where.py: the runs folder, conda, wherever they are)
+
+SD = where.RUNS
+SP = where.SPLAT
+HABITAT_PY = where.CONDA / "envs/habitat/bin/python"
 # Scanning needs the habitat env. Renaming, deleting and editing need only
 # the standard library, and comparing only numpy + OpenCV: on a computer
 # without Habitat those run on whatever python runs this.
 PY = HABITAT_PY if HABITAT_PY.exists() else Path(sys.executable)
-SPY = Path.home() / "miniconda3/envs/splat/bin/python"
+SPY = where.CONDA / "envs/splat/bin/python"
 REGISTRY = WEB / "houses.json"
 JOBS = WEB / "jobs"
 
@@ -381,7 +384,7 @@ def remap_area(job, hid, version, base_id, ask, label="", looking=()):
 
     job.say("splicing the area into the map", step="splice")
     splice(job, base, room_run, loops_drone, name)
-    run(job, [SPY, SP / "splat_depths.py", SP / f"raw-{name}.splat", SP / f"data-{name}" / "cameras.npz",
+    run(job, [SPY, SIM / "scan" / "splat_depths.py", SP / f"raw-{name}.splat", SP / f"data-{name}" / "cameras.npz",
               SP / f"depths-{name}.npz"])
 
     web = WEB / "maps" / hid / stamp

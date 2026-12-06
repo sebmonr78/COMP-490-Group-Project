@@ -191,9 +191,11 @@ def connect(user, ssid, name=None):
         raise LookupError(f"no drone called {ssid} is in range: check the label, and that the drone is switched on")
     with lock:
         drone = _drone()
-        if drone["owner"] and drone["owner"] != user["id"]:
-            raise PermissionError("this drone is paired to another account: that account must forget it first")
-        first = drone["owner"] is None
+        # The drone is pretend and the accounts all live on this one computer
+        # (a second account, a forgotten password): pairing it here moves it
+        # to this account, rather than locking this one out of scanning.
+        moved = bool(drone["owner"]) and drone["owner"] != user["id"]
+        first = drone["owner"] is None or moved
         drone.update(owner=user["id"], ssid=ssid, connected=True, since=time.time(),
                      name=(name or "").strip() or drone.get("name") or "My drone")
         if first:

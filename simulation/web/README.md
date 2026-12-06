@@ -52,7 +52,34 @@ To put different houses in the sample (on a computer that has them):
 | Rename, delete scans and homes, edit a home | yes | yes |
 | Compare two scans | yes, with `pip install numpy opencv-python-headless` | yes |
 | The Simulator: see each house's plan and layouts | yes (looking only) | yes |
-| New scan, rescan, save a layout, place the dock, View in 3D | no | yes |
+| New scan, rescan, save a layout, place the dock, View in 3D | no | yes (scanning: see below) |
 
-Scanning also needs the HSSD houses (`~/habitat-data`) and the scan
-pipeline in `~/delta-speedtest`, which are not in the repository yet.
+On Windows you can also double-click `simulation/DELTA Desktop.cmd`. It runs
+from its own folder, so the repository can be anywhere.
+
+## Scanning
+
+A scan flies the drone in Habitat, then makes its maps. Everything it runs
+is in the repository (`simulation/scan/`, `tools/lab_scan.sh`); what it
+needs on the computer:
+
+| Piece | How to get it | Needed for |
+|---|---|---|
+| `habitat` conda env | `simulation/README.md`, sections 3-6 | the flight |
+| `brain` conda env | `bash setup/setup_brain.sh` | the flight, the map, finding objects |
+| `splat` conda env (NVIDIA GPU) | `bash setup/setup_splat.sh` | the 3D scan, and the maps made from it |
+| HSSD houses (~17 GB) | `simulation/README.md`, section 7 | the house it flies in |
+| Fast-FoundationStereo (optional) | `ffs` env, weights in `~/third_party/Fast-FoundationStereo` (NVIDIA's licence, HuggingFace) | sharper depth; without it OpenCV stereo is used |
+
+New scan and Rescan check these first and list anything missing, so
+nothing flies that can't finish. A whole scan takes about 15 minutes with
+an NVIDIA GPU (the flight 4, the 3D scan 5, the maps the rest).
+
+The flights' working files (recordings, training sets: a few GB each) go
+in `~/delta-speedtest`, or the folder `DELTA_RUNS` names. They stay there
+when a scan is deleted in the app.
+
+**Rescanning one room or area** lays the new part into the scan it came
+from, so it needs that scan's working files. The sample houses only have
+their maps here: scan the entire home once, then its rooms and areas can be
+rescanned.

@@ -23,7 +23,13 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-WEIGHTS = Path.home() / "spatial-agent-12" / "weights"
+# The YOLOE weights: simulation/weights (setup/setup_brain.sh puts them there),
+# else the spatial-agent-12 copy; if neither, ultralytics downloads them
+# into simulation/weights the first time.
+WEIGHTS = next((w for w in (Path(__file__).resolve().parent.parent / "weights",
+                            Path.home() / "spatial-agent-12" / "weights")
+                if (w / "yoloe-11l-seg.pt").is_file()),
+               Path(__file__).resolve().parent.parent / "weights")
 
 # The glasses' whole vocabulary (config/brain.json detection.vocabulary).
 # Asked for all of it, not only the ten the map shows: with only ten words
@@ -52,8 +58,16 @@ def detector():
     downloads.attempt_download_asset = find
     from ultralytics import YOLOE
 
-    model = YOLOE(str(WEIGHTS / "yoloe-11l-seg.pt"))
-    model.set_classes(WORDS, model.get_text_pe(WORDS))
+    import os
+
+    WEIGHTS.mkdir(parents=True, exist_ok=True)
+    here = os.getcwd()
+    os.chdir(WEIGHTS)                    # where a first download lands
+    try:
+        model = YOLOE(str(WEIGHTS / "yoloe-11l-seg.pt"))
+        model.set_classes(WORDS, model.get_text_pe(WORDS))
+    finally:
+        os.chdir(here)
 
     return model
 

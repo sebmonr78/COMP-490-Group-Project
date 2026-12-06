@@ -17,19 +17,24 @@ set -uo pipefail
 H=$1; NAME=$2; WEB=$3; FROM=${4:-1}
 LAST=${LAST:-11}
 ROOM=${ROOM:-}
-SIM=~/COMP-490-Group-Project/simulation
-SD=~/delta-speedtest
+# Wherever the repository is; the flights' working files in $RUNS
+# (scan/where.py: $DELTA_RUNS, else ~/delta-speedtest).
+SIM="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+eval "$(python3 "$SIM/scan/where.py")"          # SIM, RUNS, CONDA
+SCAN=$SIM/scan
+SD=$RUNS
 SP=$SD/splat
 RUN=$SD/$NAME
 LOG=$SD/${NAME}_cost
 DATA=$SP/data-$NAME
 OUT=$SP/out-$NAME
 ROUTE=$SIM/tests/scripts/lab_$NAME.json
-PY=~/miniconda3/envs/habitat/bin/python
-BPY=~/miniconda3/envs/brain/bin/python
-SPY=~/miniconda3/envs/splat/bin/python
-export HSSD_SCENE=$H HSSD_VERSION=${HSSD_VERSION:-} GALLIUM_DRIVER=d3d12 MESA_LOADER_DRIVER_OVERRIDE=d3d12
-mkdir -p "$LOG"
+PY=$CONDA/envs/habitat/bin/python
+BPY=$CONDA/envs/brain/bin/python
+SPY=$CONDA/envs/splat/bin/python
+export HSSD_SCENE=$H HSSD_VERSION=${HSSD_VERSION:-}
+if [ -e /dev/dxg ]; then export GALLIUM_DRIVER=d3d12 MESA_LOADER_DRIVER_OVERRIDE=d3d12; fi
+mkdir -p "$LOG" "$SP"
 [ "$FROM" = 1 ] && rm -f "$LOG"/steps.csv
 echo idle > "$LOG"/step
 
@@ -49,17 +54,16 @@ step() {
 
 cd "$SIM"
 step 1 route   $PY tools/scan_route.py --out "$ROUTE" ${ROOM:+--room "$ROOM"}
-cd "$SD"
-step 2 fly     env SCRIPT="$ROUTE" bash run_keep.sh "$NAME" --pose lidar --depth sgbm --record "$RUN/record"
-step 3 depth   env VIEWS_TRUE=0 $PY render_views.py "$RUN"
+step 2 fly     env SCRIPT="$ROUTE" bash "$SCAN/fly.sh" "$NAME" --pose lidar --depth sgbm --record "$RUN/record"
+step 3 depth   env VIEWS_TRUE=0 $PY "$SCAN/render_views.py" "$RUN"
 cd "$SIM"
 step 4 export  $BPY tools/export_map.py --map "$RUN/memory/$H/lidar" --name "$NAME"
 cd "$SP"
-step 5 set     $BPY splat_data.py "$RUN" "$DATA" 0 999999
-step 6 train   $SPY splat_train.py "$DATA" "$OUT" --poses=brain --steps=7000 --refine=1 --depth=0.2 --duty=1.0
-step 7 web     $SPY splat_to_web.py "$OUT" "raw-$NAME.splat" --min_opacity=0.1 --maxsize=0.3 \
+step 5 set     $BPY "$SCAN/splat_data.py" "$RUN" "$DATA" 0 999999
+step 6 train   $SPY "$SCAN/splat_train.py" "$DATA" "$OUT" --poses=brain --steps=7000 --refine=1 --depth=0.2 --duty=1.0
+step 7 web     $SPY "$SCAN/splat_to_web.py" "$OUT" "raw-$NAME.splat" --min_opacity=0.1 --maxsize=0.3 \
                    --cameras="$DATA/cameras.npz" --near=4
-step 8 greydep $SPY splat_depths.py "raw-$NAME.splat" "$DATA/cameras.npz" "depths-$NAME.npz"
+step 8 greydep $SPY "$SCAN/splat_depths.py" "raw-$NAME.splat" "$DATA/cameras.npz" "depths-$NAME.npz"
 cd /tmp
 step 9 objects $BPY "$SIM/tools/scan_objects.py" --record "$RUN/record" --depths "$SP/depths-$NAME.npz" \
                    --cameras "$DATA/cameras.npz" --out "$SP/things-$NAME.npz"

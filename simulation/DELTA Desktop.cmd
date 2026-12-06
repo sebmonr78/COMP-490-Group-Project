@@ -1,3 +1,4 @@
 @echo off
 rem Double-click to open DELTA Simulator and DELTA Home (simulation/delta_desktop.sh in WSL).
-wsl -d Ubuntu --exec bash -lc "bash ~/COMP-490-Group-Project/simulation/delta_desktop.sh"
+rem Runs from this file's own folder, in your default WSL distribution, wherever the repository is.
+wsl --cd "%~dp0" --exec bash -lc "bash ./delta_desktop.sh"

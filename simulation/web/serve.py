@@ -80,7 +80,10 @@ import account
 HERE = Path(__file__).resolve().parent
 SIM = HERE.parent
 TOOLS = SIM / "tools"
-HABITAT_PY = Path.home() / "miniconda3/envs/habitat/bin/python"
+sys.path.insert(0, str(SIM / "scan"))
+import where  # noqa: E402  (scan/where.py: conda, the runs folder, HSSD, wherever they are)
+
+HABITAT_PY = where.CONDA / "envs/habitat/bin/python"
 HAS_HABITAT = HABITAT_PY.exists()
 # Renaming, deleting, editing (tools/lab_jobs.py) need only the standard
 # library: without Habitat they run on this python.
@@ -89,7 +92,7 @@ DATA = HERE / "data"
 SAMPLE = HERE / "sample"     # the sample houses, in git: a fresh clone starts with these
 # What needs the simulator itself (Habitat, the HSSD houses, the scan tools).
 NEEDS_HABITAT = {"/api/remap", "/api/newenv", "/api/addhouse", "/api/open", "/api/save", "/api/dock"}
-SPEED = Path.home() / "delta-speedtest"
+SPEED = where.RUNS
 BUSY = "run_drone|delta.window|scan_house|lab_scan|splat_train|render_views"
 
 running = {"process": None, "what": None, "job": None, "since": None}
@@ -99,17 +102,93 @@ viewer = {"process": None, "house": None}
 LANDED = {"depth", "export", "set", "train", "web", "greydep", "objects", "splice", "maps", "tidy"}
 
 
+def conda_env():
+    """What a process started from here needs that a login shell would give
+    it: conda on the PATH, and (in WSL) Habitat drawing on the GPU."""
+    env = {"PATH": f"{where.CONDA / 'condabin'}:{where.CONDA / 'bin'}:{os.environ.get('PATH', '')}"}
+    if Path("/dev/dxg").exists():
+        env.update(GALLIUM_DRIVER="d3d12", MESA_LOADER_DRIVER_OVERRIDE="d3d12")
+    return env
+
+
+def scan_needs(house=None):
+    """What this computer lacks to scan (where.scan_missing), for the app
+    to say before anything flies."""
+    if not HAS_HABITAT:
+        return ["the Habitat simulator: the `habitat` conda env (simulation/README.md, sections 3-6)"]
+    return where.scan_missing(house["scene"] if house else None)
+
+
+def area_needs(base):
+    """An area is laid into the scan it came from, so that scan's working
+    files must be on this computer (its flight's recording, its 3D scan, its
+    sightings): a scan made elsewhere (the sample houses) has only its maps."""
+    files = [SPEED / base.get("run", "?") / "record" / "truth.jsonl", where.SPLAT / base.get("splat", "?"),
+             where.SPLAT / base.get("things", "?"), where.SPLAT / base.get("cameras", "?"),
+             SIM / "viewer" / "data" / base.get("drone", "?")]
+    return [str(f) for f in files if not f.exists()]
+
+
+def can_scan(ask):
+    """Refuse a scan this computer can't finish, saying why, before it flies."""
+    houses = json.loads((DATA / "houses.json").read_text())["houses"]
+    house = next((h for h in houses if h["id"] == ask.get("house")), None)
+    missing = scan_needs(house or {"scene": ask.get("scene")})
+    if missing:
+        raise RuntimeError("to scan, this computer still needs " + "; ".join(missing))
+    if house and ask.get("scope") in ("room", "area"):
+        base = next((m for m in house["maps"] if m["id"] == ask.get("base")), None)
+        if base is not None and area_needs(base):
+            raise RuntimeError("that scan was made on another computer, so only its maps are here, not the "
+                               "flight's own files a part scan is laid into. Scan the entire environment "
+                               "first; then you can rescan its rooms and areas.")
+
+
 def seed():
     """A computer with no maps yet (a fresh clone): the sample houses are
     copied in from web/sample, so the app has homes and scans to show.
-    Never over data that is already there."""
-    if (DATA / "houses.json").exists():
+    A computer that has maps already (an older version, which had no
+    sample) gets the sample houses it lacks: never over a file that is
+    there, never a house it has deleted."""
+    if not (DATA / "houses.json").exists():
+        if SAMPLE.exists():
+            shutil.copytree(SAMPLE, DATA, dirs_exist_ok=True)
+            print(f"no maps yet: copied the sample houses in from {SAMPLE}", flush=True)
+        else:
+            (DATA / "houses.json").write_text(json.dumps({"houses": []}))
         return
-    if SAMPLE.exists():
-        shutil.copytree(SAMPLE, DATA, dirs_exist_ok=True)
-        print(f"no maps yet: copied the sample houses in from {SAMPLE}", flush=True)
-    else:
-        (DATA / "houses.json").write_text(json.dumps({"houses": []}))
+
+    if not (SAMPLE / "houses.json").exists():
+        return
+    mine = json.loads((DATA / "houses.json").read_text())
+    gone = {d.get(key) for d in mine.get("deleted", []) if isinstance(d, dict) for key in ("id", "scene")}
+    have = {h["id"] for h in mine["houses"]} | {h["scene"] for h in mine["houses"]}
+    added = []
+    for house in json.loads((SAMPLE / "houses.json").read_text())["houses"]:
+        if house["id"] in have or house["scene"] in have or house["id"] in gone or house["scene"] in gone:
+            continue
+        for scan in house["maps"]:
+            for part in (scan["folder"], scan["folder"] + ".splat"):
+                if (SAMPLE / part).is_dir() and not (DATA / part).exists():
+                    shutil.copytree(SAMPLE / part, DATA / part)
+                elif (SAMPLE / part).is_file() and not (DATA / part).exists():
+                    (DATA / part).parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(SAMPLE / part, DATA / part)
+        lab = SAMPLE / "lab"
+        for each in lab.rglob("*") if lab.exists() else []:
+            # Its plan and pictures, and the furniture pictures (shared, by name).
+            inner = each.relative_to(lab).as_posix()
+            shared = inner.startswith("sprites/") or "/" not in inner
+            if each.is_file() and (inner.startswith(house["scene"]) or shared):
+                to = DATA / "lab" / each.relative_to(lab)
+                if not to.exists():
+                    to.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(each, to)
+        mine["houses"].append(house)
+        added.append(house["name"])
+    if added:
+        (DATA / "houses.json").write_text(json.dumps(mine, indent=1))
+        print(f"added the sample houses this computer lacked: {', '.join(added)}", flush=True)
 
 
 _science = []
@@ -198,6 +277,7 @@ def state():
             "running": {"what": running["what"], "alive": alive, "since": running["since"], "job": job},
             "viewer": {"alive": seeing, "house": viewer["house"] if seeing else None},
             "habitat": HAS_HABITAT,
+            "scan_needs": scan_needs(),
             "elsewhere": [] if alive or seeing else others_running()[:3]}
 
 
@@ -205,8 +285,8 @@ def state():
 # The dock: where the drone starts, and the way it faces (SCENE_dock.json,
 # beside the house's navmesh; delta/sim.py reads it). Plan metres: x, -z.
 
-DOCKS = Path.home() / "habitat-data/versioned_data/hssd-hab/generated_navmeshes"
-SCENES = Path.home() / "habitat-data/versioned_data/hssd-hab/scenes-uncluttered"
+DOCKS = where.HSSD / "generated_navmeshes"
+SCENES = where.HSSD / "scenes-uncluttered"
 
 
 def dock_of(scene):
@@ -414,6 +494,8 @@ def act(path, ask):
     if path in NEEDS_HABITAT and not HAS_HABITAT:
         raise RuntimeError("this needs the Habitat simulator set up on this computer (simulation/README.md). "
                            "Without it you can look at the maps, compare scans, rename and delete")
+    if path in ("/api/newenv", "/api/remap"):
+        can_scan(ask)
 
     if path == "/api/save":
         with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as handle:
@@ -520,13 +602,8 @@ def act(path, ask):
 
     if path == "/api/open":
         house = next(h for h in json.loads((DATA / "houses.json").read_text())["houses"] if h["id"] == ask["house"])
-        conda = Path.home() / "miniconda3"
         env = {"HSSD_SCENE": house["scene"], "HSSD_VERSION": ask.get("version", ""),
-               "DELTA_LAB_LIVE": str(DATA / "lab" / "live.json"),
-               # run_drone.sh needs conda, which a server not started from a
-               # login shell does not have on its PATH.
-               "PATH": f"{conda / 'condabin'}:{conda / 'bin'}:{os.environ.get('PATH', '')}",
-               "GALLIUM_DRIVER": "d3d12", "MESA_LOADER_DRIVER_OVERRIDE": "d3d12"}
+               "DELTA_LAB_LIVE": str(DATA / "lab" / "live.json"), **conda_env()}
         # The simulator window itself (--no-brain: fly the drone round from
         # its dock, nothing mapped, the drone's maps and memory untouched),
         # its furniture following the editor live (delta/furniture.py).
