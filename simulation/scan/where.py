@@ -78,6 +78,14 @@ def scan_missing(scene=None):
         missing.append("the drone's brain: the `brain` conda env (bash setup/setup_brain.sh)")
     if python("splat") is None:
         missing.append("the 3D scan maker: the `splat` conda env, NVIDIA GPU (bash setup/setup_splat.sh)")
+    # A whole scan keeps 5-15 GB of working files (its pictures alone, laid
+    # out for the 3D training, are ~4 GB for a big house); a full disk stops
+    # the training with no word of why.
+    folder = RUNS if RUNS.exists() else RUNS.parent
+    free = shutil.disk_usage(folder).free / 1e9 if folder.exists() else 0.0
+    if free < 20:
+        missing.append(f"free disk space: {free:.0f} GB free where scans work ({RUNS}), 20 GB needed "
+                       "(set DELTA_RUNS to a folder on a bigger disk)")
     if not (HSSD / "scenes-uncluttered").is_dir():
         missing.append(f"the HSSD houses (~17 GB) in {HSSD} (simulation/README.md, section 7)")
     elif scene and not (HSSD / "scenes-uncluttered" / f"{scene}.scene_instance.json").exists():
