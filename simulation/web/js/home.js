@@ -19,11 +19,11 @@ import { Shapes, fetchShape } from "./mesh.js";
 import { Splat } from "./splat.js";
 import { Camera } from "./camera.js";
 import { Flat } from "./flat.js";
-import { Eyes } from "./eyes.js";
+import { Eyes, onFloor } from "./eyes.js";
 import * as T from "./things.js";
 
 const FLAT = { photo: "4_topdown_photo.png", plan: "5_floor_plan.png", objects: "8_semantic.png",
-               occupancy: "6_occupancy.png", height: "7_height.png", walk: "4_topdown_photo.png" };
+               occupancy: "6_occupancy.png", height: "7_height.png" };
 const CHANGE = { appeared: [46, 170, 90], gone: [224, 72, 72], "changed height": [235, 160, 30] };
 const CHANGE_NAME = { appeared: "New", gone: "Removed", "changed height": "Height changed" };
 const CHANGE_TITLE = { appeared: "Something new", gone: "Something removed", "changed height": "Height changed" };
@@ -75,7 +75,9 @@ const state = {
   running: null,
   seenJob: null,
   goal: null,            // where the camera is gliding to
-  walkAt: null,          // the picture walked to
+  walkAt: null,          // the picture on screen
+  seeing: false,         // "What it saw": blue dots where pictures were taken, on every view
+  hasViews: false,       // this scan kept its pictures (views.json)
   showPath: localStorage.getItem("delta-path") !== "0",   // the way the drone flew, on every view
   showObjects: false,    // the objects it was asked to find (all of them, if none were asked for)
 };
@@ -379,7 +381,7 @@ function showLooking() {
     const words = MANY[b.dataset.look];
     $("#search").value = words;
     search(words, false);
-    if (state.form === "walk" || state.form === "splat") showForm("plan");
+    if (state.form === "splat") showForm("plan");
     flat.paint();
   }));
 }
@@ -393,6 +395,7 @@ async function openMap(folder) {
   state.loaded = {};
   state.splatFor = null;
   state.walkAt = null;
+  if (camera?.mode === "walk") camera.circle();
 
   const details = await (await fetch(`data/${folder}/map.json`)).json();
   state.details = details;
@@ -456,7 +459,10 @@ async function offerForms(details, folder) {
   const has = new Set(details.flat || []);
   const head = (url) => fetch(url, { method: "HEAD" }).then((a) => a.ok).catch(() => false);
   const [scannedSplat, views] = await Promise.all([head(`data/${folder}.splat`), head(`data/${folder}/views.json`)]);
-  const here = { splat: scannedSplat, grey: !!details.counts?.grey, walk: views && has.has(FLAT.walk) };
+  const here = { splat: scannedSplat, grey: !!details.counts?.grey };
+  state.hasViews = views;
+  $("#showSeen").classList.toggle("hidden", !views);
+  if (!views) state.seeing = false;
   for (const form of ["photo", "plan", "objects", "occupancy", "height"]) here[form] = has.has(FLAT[form]);
 
   $$("#views [data-form]").forEach((button) => button.classList.toggle("hidden", !here[button.dataset.form]));
@@ -481,9 +487,36 @@ async function needSplat() {
 
 const HINTS = {
   flat: "Drag to move · Scroll to zoom",
-  walk: "Click anywhere to see what the drone saw there · ← → along its flight · A D to look round",
+  seen: "Blue dots: where the drone took a picture · click one to see it · ← → along its flight · ↑ ↓ higher, lower",
   space: "Drag to turn · Right-drag to move · Scroll to zoom",
+  walking: "W A S D to walk · Q E to turn · 1 and 0 up and down · drag to look · shift to hurry",
 };
+
+function setHint() {
+  const walking = !FLAT[state.form] && camera?.mode === "walk";
+  $("#hint").textContent = state.seeing ? HINTS.seen : walking ? HINTS.walking : FLAT[state.form] ? HINTS.flat : HINTS.space;
+}
+
+// "What it saw" on or off: the pictures load once per scan, the panel shows
+// beside whatever view is up.
+async function setSeeing(on) {
+  state.seeing = on && state.hasViews;
+  $("#showSeen").classList.toggle("on", state.seeing);
+  $("#walkPanel").classList.toggle("hidden", !state.seeing);
+  if (state.seeing) {
+    $("#card").classList.add("hidden");
+    loading("Loading the drone's pictures…");
+    await eyes.load(state.folder);
+    loading(null);
+  } else {
+    state.walkAt = null;
+  }
+  state.loaded.trail = null;
+  state.loaded.standing = null;
+  showWalk();
+  setHint();
+  flat.paint();
+}
 
 async function showForm(form) {
   state.form = form;
@@ -492,13 +525,14 @@ async function showForm(form) {
   const flatName = FLAT[form];
   canvas2d.classList.toggle("hidden", !flatName);
   canvas3d.classList.toggle("hidden", !!flatName);
-  $("#walkPanel").classList.toggle("hidden", form !== "walk");
-  if (form === "walk") $("#card").classList.add("hidden");
+  $("#walk3d").classList.toggle("hidden", !!flatName);
+  if (flatName && camera?.mode === "walk") camera.circle();
+  $("#walk3d").classList.toggle("on", camera?.mode === "walk");
+  $("#walkPanel").classList.toggle("hidden", !state.seeing);
   size();
+  setHint();
 
-  $("#hint").textContent = form === "walk" ? HINTS.walk : flatName ? HINTS.flat : HINTS.space;
-
-  if (form === "walk") {
+  if (state.seeing) {
     loading("Loading the drone's pictures…");
     await eyes.load(state.folder);
     showWalk();
@@ -507,7 +541,7 @@ async function showForm(form) {
   if (flatName) {
     loading("Loading…");
     await flat.show(`data/${state.folder}/${flatName}`).catch(() => {});
-    if (state.picked && form !== "walk") focusOn(state.picked);
+    if (state.picked) focusOn(state.picked);
   } else if (form === "splat") {
     await needSplat();
   } else if (state.loaded.grey === undefined) {
@@ -715,6 +749,16 @@ function draw() {
     if (!state.loaded.picked) state.loaded.picked = shapes.load(T.roomShape(edgeOf(state.picked.item)));
     shapes.draw(state.loaded.picked, viewProj, { asPoints: true, size: 0.06 * lens, cut: 99 });
   }
+
+  // What it saw: a blue dot wherever a picture was taken, the one on screen big and yellow.
+  if (state.seeing && eyes.count && eyes.map === state.folder) {
+    if (!state.loaded.trail) state.loaded.trail = shapes.load(eyes.trail());
+    shapes.draw(state.loaded.trail, viewProj, { asPoints: true, size: 0.07 * lens, cut: 99 });
+    if (state.walkAt != null) {
+      if (!state.loaded.standing) state.loaded.standing = shapes.load(eyes.trail([255, 196, 92], state.walkAt));
+      shapes.draw(state.loaded.standing, viewProj, { asPoints: true, size: 0.4 * lens, cut: 99 });
+    }
+  }
 }
 
 const toPixel = (xy) => pixelOf(state.details, flat.picture, xy);
@@ -740,7 +784,6 @@ flat.overlay = (ink, view) => {
   }
 
   drawPathFlat(ink, scale);
-  if (state.form === "walk") return drawWalk(ink, scale);
 
   for (const p of changeLoops()) {
     const on = state.picked?.type === "change" && state.picked.item === p.patch;
@@ -775,18 +818,22 @@ flat.overlay = (ink, view) => {
   } else if (state.picked?.type === "room") {
     tag(ink, state.picked.item.name, toPixel(middleOf(edgeOf(state.picked.item))), scale);
   }
+
+  if (state.seeing) drawWalk(ink, scale);
 };
 
 // ---------------------------------------------------------------------------
 // Walk in: what the drone saw, from where it stood
 
 function drawWalk(ink, scale) {
-  if (!eyes.count) return;
-  ink.fillStyle = "rgba(86, 182, 255, 0.55)";
-  const r = 2.2 / scale;
-  for (let i = 0; i < eyes.count; i += 2) {
+  if (!eyes.count || eyes.map !== state.folder) return;
+  ink.fillStyle = "rgba(86, 182, 255, 0.8)";
+  const r = 3 / scale;
+  for (let i = 0; i < eyes.count; i++) {
     const [x, y] = toPixel([eyes.eye[i * 3], eyes.eye[i * 3 + 1]]);
-    ink.fillRect(x - r, y - r, 2 * r, 2 * r);
+    ink.beginPath();
+    ink.arc(x, y, r, 0, Math.PI * 2);
+    ink.fill();
   }
 
   const at = state.walkAt;
@@ -826,17 +873,44 @@ function showWalk() {
 }
 
 function walkTo(index) {
-  if (index == null) return;
+  if (index == null || index < 0) return;
   state.walkAt = index;
+  state.loaded.standing = null;
+  $("#walkPanel").classList.remove("hidden");
   showWalk();
   flat.paint();
 }
 
+// A click on the flat map: the blue dot under it (within 9 screen pixels), if any.
+function flatDot(event) {
+  if (!eyes.count) return -1;
+  const [px, py] = flat.toPicture(event.clientX, event.clientY);
+  const reach = (9 * (canvas2d.width / canvas2d.getBoundingClientRect().width)) / flat.scale;
+  let pick = -1;
+  let least = reach;
+  for (let i = 0; i < eyes.count; i++) {
+    const [x, y] = toPixel([eyes.eye[i * 3], eyes.eye[i * 3 + 1]]);
+    const off = Math.hypot(x - px, y - py);
+    if (off < least) { least = off; pick = i; }
+  }
+  return pick;
+}
+
+// A dot clicked: its picture. Anywhere else: the picture with the best look at that spot.
+function seeAt(spot, dot) {
+  if (!eyes.count) return;
+  if (dot >= 0) return walkTo(dot);
+  const shot = eyes.best([spot[0], spot[1], 0.5]);
+  if (shot) walkTo(shot.index);
+}
+
+// ← → ride the line it flew (up in the air, where there is no line, they
+// turn on the spot); ↑ ↓ the pictures above and below; A D look round.
 function walkStep(way) {
   const at = state.walkAt;
   if (at == null) return;
   if (way === "left" || way === "right") return walkTo(eyes.spin(at, way === "left" ? "back" : "on"));
-  const turning = eyes.lifted(at);
+  const turning = (way === "on" || way === "back") && eyes.lifted(at);
   walkTo(turning ? eyes.spin(at, way) : eyes.step(at, way));
 }
 
@@ -845,9 +919,30 @@ $("#walkOn").addEventListener("click", () => walkStep("on"));
 $("#walkLeft").addEventListener("click", () => walkStep("left"));
 $("#walkRight").addEventListener("click", () => walkStep("right"));
 addEventListener("keydown", (event) => {
-  if (state.page !== "env" || state.form !== "walk" || event.target.closest("input, select")) return;
-  const way = { ArrowLeft: "back", ArrowRight: "on", a: "left", d: "right", A: "left", D: "right" }[event.key];
+  if (state.page !== "env" || !state.seeing || state.walkAt == null || event.target.closest("input, select")) return;
+  if (event.metaKey || event.ctrlKey || event.altKey) return;
+  const keys = { ArrowLeft: "back", ArrowRight: "on", ArrowUp: "up", ArrowDown: "down" };
+  if (camera?.mode !== "walk") Object.assign(keys, { a: "left", d: "right", A: "left", D: "right" });
+  const way = keys[event.key];
   if (way) { event.preventDefault(); walkStep(way); }
+});
+
+$("#seenShut").addEventListener("click", () => {
+  state.walkAt = null;
+  state.loaded.standing = null;
+  showWalk();
+  flat.paint();
+});
+
+$("#showSeen").addEventListener("click", () => setSeeing(!state.seeing));
+
+$("#walk3d").addEventListener("click", () => {
+  if (!camera || FLAT[state.form]) return;
+  state.goal = null;
+  if (camera.mode === "walk") camera.circle();
+  else camera.stand();
+  $("#walk3d").classList.toggle("on", camera.mode === "walk");
+  setHint();
 });
 
 // ---------------------------------------------------------------------------
@@ -896,7 +991,7 @@ function focusOn({ type, item }) {
 
 function showCard() {
   const p = state.picked;
-  $("#card").classList.toggle("hidden", !p || state.form === "walk");
+  $("#card").classList.toggle("hidden", !p || state.seeing);
   if (!p) return;
 
   const row = (k, v) => (v ? `<dt>${k}</dt><dd>${escape(v)}</dd>` : "");
@@ -974,7 +1069,7 @@ function search(query, open = true) {
   }));
   box.querySelectorAll("[data-pick]").forEach((b) => b.addEventListener("click", () => {
     const [type, n] = b.dataset.pick.split(":");
-    if (state.form === "walk") showForm("plan");
+    if (state.seeing) setSeeing(false);
     pick(type, (type === "room" ? rooms : things)[Number(n)]);
     box.classList.add("hidden");
   }));
@@ -1018,10 +1113,7 @@ function clicked(event, isFlat) {
   if (isFlat) {
     if (!flat.picture) return;
     const spot = toMetres(flat.toPicture(event.clientX, event.clientY));
-    if (state.form === "walk") {
-      const shot = eyes.count ? eyes.best([spot[0], spot[1], 0.5]) : null;
-      return shot && walkTo(shot.index);
-    }
+    if (state.seeing) return seeAt(spot, flatDot(event));
     const thing = shownThings().find((t) => inLoop(t.corners, spot));
     if (thing) return pick("thing", thing);
     const change = changeLoops().find((c) => inLoop(c.loop, spot));
@@ -1031,7 +1123,21 @@ function clicked(event, isFlat) {
 
   const box = canvas3d.getBoundingClientRect();
   const ratio = canvas3d.width / box.width;
-  const viewProj = multiply(camera.projection(canvas3d.width, canvas3d.height), camera.view());
+  const view = camera.view();
+  const viewProj = multiply(camera.projection(canvas3d.width, canvas3d.height), view);
+
+  // What it saw: on a blue dot, the picture taken there looking the way you
+  // look; anywhere else, the picture with the best look at that bit of floor.
+  if (state.seeing && eyes.count) {
+    const dot = eyes.dotAt(viewProj, (event.clientX - box.left) * ratio, (event.clientY - box.top) * ratio,
+                           canvas3d.width, canvas3d.height, 0.07 * camera.focal(canvas3d.width, canvas3d.height)[0], 8 * ratio);
+    if (dot >= 0) return walkTo(eyes.facing(dot, [-view[2], -view[6], -view[10]]));
+    const fx = ((event.clientX - box.left) / box.width) * 2 - 1;
+    const fy = 1 - ((event.clientY - box.top) / box.height) * 2;
+    const spot = onFloor(viewProj, fx, fy);
+    return spot && seeAt(spot, -1);
+  }
+
   const things = shownThings();
   const thing = things.length && T.dotAt(things, viewProj, (event.clientX - box.left) * ratio,
                                          (event.clientY - box.top) * ratio, canvas3d.width, canvas3d.height, 16 * ratio);
@@ -1232,7 +1338,6 @@ $("#cmpGo").addEventListener("click", async (event) => {
       show("env");
       await openEnv(home.id, other.id);
     }
-    if (state.form === "walk") state.form = "plan";
     await startCompare({ data, base, other, showing: "other" });
   } catch (failure) {
     error.textContent = state.server ? `Could not compare: ${failure.message}`

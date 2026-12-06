@@ -662,7 +662,7 @@ button.icon { width: 34px; height: 34px; padding: 0; font-size: 18px; border-rad
 
 .envPage .topbar { grid-template-columns: minmax(160px, 1fr) minmax(240px, 400px); }
 
-.viewBar { display: flex; align-items: center; gap: 14px; padding: 10px 20px; border-bottom: 1px solid var(--line); overflow-x: auto; }
+.viewBar { display: flex; align-items: center; gap: 14px; padding: 10px 20px; border-bottom: 1px solid var(--line); flex-wrap: wrap; row-gap: 8px; }
 .viewBar .seg button { padding: 6px 11px; }
 .viewBar .seg button svg { width: 15px; height: 15px; }
 
@@ -815,10 +815,12 @@ button.icon { width: 34px; height: 34px; padding: 0; font-size: 18px; border-rad
 }
 
 /* map toggles and the app's own confirm */
-.toggles { display: flex; gap: 6px; flex: none; }
+.toggles { display: flex; flex-wrap: wrap; gap: 6px; }
 .toggle { padding: 6px 11px; border-radius: 999px; font-size: 13px; color: var(--dim); background: transparent; }
 .toggle svg { width: 15px; height: 15px; }
 .toggle.on { color: var(--ink); background: rgba(255, 196, 92, 0.12); border-color: rgba(255, 196, 92, 0.55); }
+.toggle.seen.on { background: rgba(86, 182, 255, 0.14); border-color: rgba(86, 182, 255, 0.6); }
+.seenShut { position: absolute; top: 6px; right: 6px; background: rgba(5, 6, 10, 0.7); }
 #showObjects.on { background: var(--accent-soft); border-color: var(--accent); }
 .askWords { margin: -6px 0 0 !important; white-space: pre-line; line-height: 1.5; }
 .dialog button.danger.solid { background: var(--live); border-color: var(--live); color: #fff; font-weight: 600; }

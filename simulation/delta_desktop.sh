@@ -65,6 +65,6 @@ open_window() {   # url x width
 }
 
 open_window "${URL}/sim.html" 0 "${LEFT}"
-sleep 1
+sleep 4   # Edge swallows a second window asked for while it is still starting
 open_window "${URL}/home.html" "${LEFT}" $(( WIDE - LEFT ))
 echo "Opened DELTA Simulator and DELTA Home."
