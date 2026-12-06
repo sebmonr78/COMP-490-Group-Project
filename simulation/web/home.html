@@ -163,6 +163,16 @@
               Walk in
             </button>
           </div>
+          <div class="toggles">
+            <button id="showPath" class="toggle on" title="The way the drone flew">
+              <svg viewBox="0 0 24 24"><path d="M4 19c3-1 3-6 7-7s4-6 9-7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-dasharray="3 3"/><circle cx="4" cy="19" r="2" fill="currentColor"/></svg>
+              Flight path
+            </button>
+            <button id="showObjects" class="toggle" title="The objects it was asked to find (all objects if none were asked for)">
+              <svg viewBox="0 0 24 24"><rect x="4" y="9" width="7" height="7" rx="1.5" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="16.5" cy="9.5" r="3.5" fill="none" stroke="currentColor" stroke-width="2"/></svg>
+              <span id="showObjectsText">Objects</span>
+            </button>
+          </div>
           <div id="lookingChip" class="lookingChip hidden"></div>
         </div>
 
@@ -454,7 +464,7 @@
     <h2>Edit scan</h2>
     <label class="field"><span>Name</span><input id="renameName" maxlength="60" required></label>
     <div class="buttons">
-      <button value="hide" class="danger" formnovalidate style="margin-right:auto">Remove scan</button>
+      <button value="delete" class="danger" formnovalidate style="margin-right:auto">Delete scan</button>
       <button value="cancel" class="ghost" formnovalidate>Cancel</button>
       <button value="go" class="primary">Save</button>
     </div>
@@ -468,8 +478,21 @@
     <label class="field"><span>Name</span><input id="envNameIn" maxlength="60" required></label>
     <label class="field"><span>Description</span><input id="envAboutIn" maxlength="200"></label>
     <div class="buttons">
+      <button value="delete" class="danger" formnovalidate style="margin-right:auto">Delete environment</button>
       <button value="cancel" class="ghost" formnovalidate>Cancel</button>
       <button value="go" class="primary">Save</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- Are you sure? (the app's own, not the browser's) -->
+<dialog id="askDialog" class="dialog small">
+  <form method="dialog">
+    <h2 id="askTitle">Are you sure?</h2>
+    <p id="askWords" class="dim askWords"></p>
+    <div class="buttons">
+      <button value="no" class="ghost" formnovalidate>Cancel</button>
+      <button value="yes" id="askYes" class="danger">Delete</button>
     </div>
   </form>
 </dialog>

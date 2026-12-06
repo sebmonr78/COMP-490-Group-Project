@@ -388,6 +388,7 @@ def remap_area(job, hid, version, base_id, ask, label="", looking=()):
     run(job, [PY, HERE / "scan_flat.py", "--splat", SP / f"raw-{name}.splat", "--drone",
               SIM / "viewer" / "data" / base["drone"], "--web", web, "--depths", SP / f"depths-{name}.npz",
               "--things", SP / f"things-{name}.npz", "--skip", "pictures"])
+    flight_path(SP / f"data-{room_run}" / "cameras.npz", web)
     areas = [area_of(web, loop) for loop in loops_drone]
     register(hid, {"id": stamp, "name": label or title, "folder": f"maps/{hid}/{stamp}",
                    "when": now.isoformat(timespec="seconds"),
@@ -410,6 +411,28 @@ def dock_moved(house, entry):
                 or abs(math.remainder(now["heading"] - then["heading"], math.tau)) > 0.03)
     # Maps made before maps kept their dock: moved if placed after the flight.
     return bool(now["placed"]) and now["placed"] > entry["when"]
+
+
+def flight_path(cameras_file, folder):
+    """The way THIS flight went, for a part scan's map: scan_flat gives a
+    spliced map the base flight's path (it reads the base's export), so it
+    is put right here from the part flight's own camera poses (the brain's
+    c2w, never the true ones), placed like the new map."""
+    cameras = np.load(cameras_file)
+    order = np.argsort(cameras["frames"])
+    xy = cameras["c2w_brain"][order, :2, 3].astype(float)
+    details_file = Path(folder) / "map.json"
+    details = json.loads(details_file.read_text())
+    placed = details["placed"]
+    details["path"] = np.round(unturn(xy, placed["angle"]) + placed["start"], 3).tolist()
+    details_file.write_text(json.dumps(details))
+
+
+def fix_path(hid, map_id):
+    """flight_path for a part scan registered before maps had their own."""
+    entry = next(m for m in house_of(registry(), hid)["maps"] if m["id"] == map_id)
+    flight_path(SP / f"data-{entry['run']}" / "cameras.npz", WEB / entry["folder"])
+    print(json.dumps({"ok": True}))
 
 
 def area_of(folder, loop_drone):
@@ -473,6 +496,53 @@ def hide(hid, map_id):
         house["maps"].remove(entry)
         house.setdefault("hidden", []).append(entry)
     registry(change)
+    print(json.dumps({"ok": True}))
+
+
+TRASH = WEB / "trash"
+
+
+def to_trash(folder, stamp):
+    """A map's folder (and its .splat beside it) into web/data/trash: off
+    every list, its files kept, so a delete can still be undone by hand."""
+    for path in (WEB / folder, WEB / f"{folder}.splat"):
+        if path.exists():
+            where = TRASH / stamp / folder
+            where.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(path), str(where.parent / path.name))
+
+
+def delete_scan(hid, map_id):
+    """DELTA Home's "Delete scan": off the environment's list, its map files
+    to the trash. The flight's own recordings (~/delta-speedtest) stay."""
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    gone = {}
+
+    def change(houses):
+        house = house_of(houses, hid)
+        entry = next(m for m in house["maps"] if m["id"] == map_id)
+        house["maps"].remove(entry)
+        house.setdefault("deleted", []).append({**entry, "deleted": stamp})
+        gone.update(entry)
+    registry(change)
+    to_trash(gone["folder"], stamp)
+    print(json.dumps({"ok": True}))
+
+
+def delete_house(hid):
+    """DELTA Home's "Delete environment": every scan of it to the trash and
+    the environment off the lists (DELTA Home's and the Simulator's)."""
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    gone = {}
+
+    def change(houses):
+        house = house_of(houses, hid)
+        houses["houses"].remove(house)
+        houses.setdefault("deleted", []).append({**house, "deleted": stamp})
+        gone.update(house)
+    registry(change)
+    for entry in gone["maps"]:
+        to_trash(entry["folder"], stamp)
     print(json.dumps({"ok": True}))
 
 
@@ -561,6 +631,12 @@ def main(args):
         rename(args.house, args.a, args.name)
     elif args.what == "edithouse":
         edit_house(args.house, args.name, args.about)
+    elif args.what == "path":
+        fix_path(args.house, args.a)
+    elif args.what == "delete":
+        delete_scan(args.house, args.a)
+    elif args.what == "deletehouse":
+        delete_house(args.house)
     elif args.what == "area":
         mark_area(args.house, args.a)
     elif args.what == "save":
@@ -570,7 +646,7 @@ def main(args):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("what", choices=["remap", "newenv", "compare", "save", "area", "rename", "current", "hide",
-                                         "addhouse", "edithouse"])
+                                         "addhouse", "edithouse", "delete", "deletehouse", "path"])
     parser.add_argument("--house", required=True)
     parser.add_argument("--scene", help="addhouse / newenv: the HSSD scene")
     parser.add_argument("--about", default="", help="newenv / edithouse: the environment's description")

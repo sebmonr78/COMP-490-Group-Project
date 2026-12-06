@@ -813,3 +813,12 @@ button.icon { width: 34px; height: 34px; padding: 0; font-size: 18px; border-rad
   .missionBody { grid-template-columns: 1fr; }
   .page.scroll { padding: 26px 24px 40px; }
 }
+
+/* map toggles and the app's own confirm */
+.toggles { display: flex; gap: 6px; flex: none; }
+.toggle { padding: 6px 11px; border-radius: 999px; font-size: 13px; color: var(--dim); background: transparent; }
+.toggle svg { width: 15px; height: 15px; }
+.toggle.on { color: var(--ink); background: rgba(255, 196, 92, 0.12); border-color: rgba(255, 196, 92, 0.55); }
+#showObjects.on { background: var(--accent-soft); border-color: var(--accent); }
+.askWords { margin: -6px 0 0 !important; white-space: pre-line; line-height: 1.5; }
+.dialog button.danger.solid { background: var(--live); border-color: var(--live); color: #fff; font-weight: 600; }

@@ -27,6 +27,8 @@ computer (tools/lab_jobs.py, tools/house_lab.py, run_drone.sh):
     POST /api/newenv    {name, about, scene, looking} a new environment: the drone in a place it
                                                       has never been, flown whole
     POST /api/envedit   {house, name, about}          an environment's name and description
+    POST /api/delete    {house, map}                  delete a scan (its files to web/data/trash)
+    POST /api/deletehouse {house}                     delete an environment and all its scans (to the trash)
     POST /api/current   {house, version}              the layout the next scan flies in
     POST /api/dock      {house, xy, heading}          where the drone starts (plan metres, radians)
     POST /api/addhouse  {scene, name}                 a house from HSSD into the Simulator
@@ -268,6 +270,15 @@ def act(path, ask):
     if path == "/api/finish":
         how = ask.get("how")
         return finish(how if how in ("cancel", "pause", "resume") else "finish")
+
+    if path in ("/api/delete", "/api/deletehouse"):
+        # Not while the drone is out over that environment.
+        job = json.loads(job_file().read_text()) if job_file() and job_file().exists() else {}
+        if running["process"] is not None and running["process"].poll() is None and job.get("house") == ask["house"]:
+            raise RuntimeError("the drone is scanning this environment: wait until it is done")
+        if path == "/api/delete":
+            return quick([PY, TOOLS / "lab_jobs.py", "delete", "--house", ask["house"], "--a", ask["map"]])
+        return quick([PY, TOOLS / "lab_jobs.py", "deletehouse", "--house", ask["house"]])
 
     if path == "/api/envedit":
         return quick([PY, TOOLS / "lab_jobs.py", "edithouse", "--house", ask["house"], "--name", ask.get("name", ""),

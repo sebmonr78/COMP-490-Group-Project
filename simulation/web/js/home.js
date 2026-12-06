@@ -76,6 +76,8 @@ const state = {
   seenJob: null,
   goal: null,            // where the camera is gliding to
   walkAt: null,          // the picture walked to
+  showPath: localStorage.getItem("delta-path") !== "0",   // the way the drone flew, on every view
+  showObjects: false,    // the objects it was asked to find (all of them, if none were asked for)
 };
 
 // ---------------------------------------------------------------------------
@@ -102,6 +104,20 @@ async function api(path, body) {
   const got = await asked.json().catch(() => ({}));
   if (!asked.ok || got.error) throw new Error(got.error || asked.statusText);
   return got;
+}
+
+// "Are you sure?" in the app's own dialog: the browser's confirm() can be
+// switched off in an app window, and then it answers "no" without asking.
+function askUser(title, words, yes = "Delete", danger = true) {
+  const dialog = $("#askDialog");
+  $("#askTitle").textContent = title;
+  $("#askWords").textContent = words;
+  $("#askYes").textContent = yes;
+  $("#askYes").className = danger ? "danger solid" : "primary";
+  dialog.returnValue = "";
+  dialog.showModal();
+  $("#askDialog [value=no]").focus();
+  return new Promise((done) => { dialog.onclose = () => done(dialog.returnValue === "yes"); });
 }
 
 function loading(words) {
@@ -324,6 +340,8 @@ async function openScan(id, keep = false) {
   state.whole = false;
   const loops = loopsOf(scan);
   state.area = loops ? { loops, room: roomOf(scan) } : null;
+  // A scan asked to find things opens with them shown.
+  if (!keep) state.showObjects = !!scan.looking_for?.length;
   history.replaceState(null, "", `?home=${state.home.id}&scan=${encodeURIComponent(scan.id)}`);
   fillList();
 
@@ -346,6 +364,7 @@ function showAreaChip() {
 
 // What the person asked the drone to look for, and what it found.
 function showLooking() {
+  setToggles();
   const chip = $("#lookingChip");
   const asked = state.scan?.looking_for || [];
   chip.classList.toggle("hidden", !asked.length);
@@ -522,8 +541,87 @@ function size() {
 
 function shownThings() {
   if (state.picked?.type === "thing") return [state.picked.item];
-  return state.query ? state.matches.filter((r) => r.type === "thing").map((r) => r.item) : [];
+  if (state.query) return state.matches.filter((r) => r.type === "thing").map((r) => r.item);
+  if (state.showObjects) {
+    const asked = state.scan?.looking_for || [];
+    return asked.length ? state.things.filter((t) => asked.includes(t.kind)) : state.things;
+  }
+  return [];
 }
+
+// The way the drone flew (map.json's path, in the map's own metres) as
+// points a little above the floor, and its dock: for the 3D views.
+function pathShape(path, dock) {
+  const places = [];
+  const tints = [];
+  for (let i = 1; i < path.length; i++) {
+    const [a, b] = [path[i - 1], path[i]];
+    const steps = Math.max(1, Math.round(Math.hypot(b[0] - a[0], b[1] - a[1]) / 0.04));
+    for (let k = 0; k < steps; k++) {
+      places.push(a[0] + ((b[0] - a[0]) * k) / steps, a[1] + ((b[1] - a[1]) * k) / steps, 0.3);
+      tints.push(255, 196, 92);
+    }
+  }
+  if (dock?.xy) {
+    for (let r = 0; r <= 0.22; r += 0.04) {
+      for (let a = 0; a < Math.PI * 2; a += 0.25) {
+        places.push(dock.xy[0] + Math.cos(a) * r, dock.xy[1] + Math.sin(a) * r, 0.05);
+        tints.push(46, 170, 90);
+      }
+    }
+  }
+  const n = places.length / 3;
+  const bytes = new ArrayBuffer(n * 15);
+  new Float32Array(bytes, 0, n * 3).set(places);
+  new Uint8Array(bytes, n * 12, n * 3).set(tints);
+  return bytes;
+}
+
+function drawPathFlat(ink, scale) {
+  const path = state.details.path;
+  if (!state.showPath || !path?.length) return;
+  ink.strokeStyle = "rgba(255, 196, 92, 0.9)";
+  ink.lineWidth = 2.5 / scale;
+  ink.lineJoin = "round";
+  ink.beginPath();
+  path.forEach((q, i) => {
+    const [x, y] = toPixel(q);
+    if (i) ink.lineTo(x, y); else ink.moveTo(x, y);
+  });
+  ink.stroke();
+  const dock = state.details.dock?.xy || path[0];
+  const [x, y] = toPixel(dock);
+  ink.fillStyle = "#2eaa5a";
+  ink.strokeStyle = "#0b0d12";
+  ink.lineWidth = 2 / scale;
+  ink.beginPath();
+  ink.arc(x, y, 8 / scale, 0, Math.PI * 2);
+  ink.fill();
+  ink.stroke();
+  tag(ink, "Dock", [x, y - 12 / scale], scale);
+}
+
+function setToggles() {
+  $("#showPath").classList.toggle("on", state.showPath);
+  $("#showObjects").classList.toggle("on", state.showObjects);
+  $("#showObjectsText").textContent = state.scan?.looking_for?.length ? "Objects asked for" : "All objects";
+  state.loaded.dots = null;
+  flat.paint();
+}
+
+$("#showPath").addEventListener("click", () => {
+  state.showPath = !state.showPath;
+  localStorage.setItem("delta-path", state.showPath ? "1" : "0");
+  setToggles();
+});
+$("#showObjects").addEventListener("click", () => {
+  state.showObjects = !state.showObjects;
+  if (state.showObjects && state.query) {
+    $("#search").value = "";
+    search("", false);
+  }
+  setToggles();
+});
 
 function changeLoops() {
   const cmp = state.compare;
@@ -592,6 +690,11 @@ function draw() {
     shapes.draw(state.loaded.grey, viewProj, { grey: 1, cut });
   }
 
+  if (state.showPath && state.details.path?.length) {
+    if (!state.loaded.path) state.loaded.path = shapes.load(pathShape(state.details.path, state.details.dock));
+    shapes.draw(state.loaded.path, viewProj, { asPoints: true, size: 0.03 * lens, cut: 99 });
+  }
+
   if (state.compare) {
     if (!state.loaded.changes) state.loaded.changes = shapes.load(T.changeShape(changeLoops()));
     shapes.drawGlass(state.loaded.changes, viewProj, { alpha: 0.38, cut: 99 });
@@ -636,6 +739,7 @@ flat.overlay = (ink, view) => {
     ink.fill("evenodd");
   }
 
+  drawPathFlat(ink, scale);
   if (state.form === "walk") return drawWalk(ink, scale);
 
   for (const p of changeLoops()) {
@@ -990,7 +1094,7 @@ function rename(m) {
   dialog.showModal();
   $("#renameName").select();
   dialog.onclose = async () => {
-    if (dialog.returnValue === "hide") return hideScan(m);
+    if (dialog.returnValue === "delete") return deleteScan(m);
     const name = $("#renameName").value.trim();
     if (dialog.returnValue !== "go" || !name || name === nameOf(m)) return;
     try {
@@ -1004,15 +1108,38 @@ function rename(m) {
   };
 }
 
-async function hideScan(m) {
-  if (!confirm(`Remove "${nameOf(m)}" from your scans?`)) return;
+async function deleteScan(m) {
+  const sure = await askUser(`Delete "${nameOf(m)}"?`,
+    `The scan from ${when(m)} and its maps are deleted from ${state.home.name}.\nYour other scans are not touched.`,
+    "Delete scan");
+  if (!sure) return;
   try {
-    await api("/api/hide", { house: state.home.id, map: m.id });
+    await api("/api/delete", { house: state.home.id, map: m.id });
     state.home.maps = state.home.maps.filter((x) => x !== m);
     closeCompare(false);
+    if (!state.home.maps.length) return go("envs");
     await openEnv(state.home.id, state.scan?.id === m.id ? null : state.scan?.id);
   } catch (error) {
-    alert(`Could not remove it: ${error.message}`);
+    await askUser("Could not delete it", error.message, "OK", false);
+  }
+}
+
+async function deleteEnv(home) {
+  const n = home.maps.length;
+  const sure = await askUser(`Delete ${home.name}?`,
+    `The environment and all ${n} of its scan${n === 1 ? "" : "s"} are deleted. `
+    + "It also leaves the Simulator's list of houses.", "Delete environment");
+  if (!sure) return;
+  try {
+    await api("/api/deletehouse", { house: home.id });
+    state.homes = state.homes.filter((h) => h !== home);
+    state.home = null;
+    state.scan = null;
+    localStorage.removeItem("delta-home");
+    history.replaceState(null, "", "home.html");
+    go("envs");
+  } catch (error) {
+    await askUser("Could not delete it", error.message, "OK", false);
   }
 }
 
@@ -1024,6 +1151,7 @@ $("#envEdit").addEventListener("click", () => {
   dialog.returnValue = "";
   dialog.showModal();
   dialog.onclose = async () => {
+    if (dialog.returnValue === "delete") return deleteEnv(state.home);
     const name = $("#envNameIn").value.trim();
     const about = $("#envAboutIn").value.trim();
     if (dialog.returnValue !== "go" || !name) return;
@@ -2050,7 +2178,8 @@ $("#livePause").addEventListener("click", async () => {
 });
 
 $("#liveHome").addEventListener("click", async () => {
-  if (!confirm("Stop scanning and fly back to the dock?\nThe map is made from what the drone has seen so far.")) return;
+  if (!await askUser("Return home?", "The drone stops scanning and flies back to its dock.\n"
+    + "The map is made from what it has seen so far.", "Return home", false)) return;
   const got = await tell("finish");
   live.finishing = got?.asked === "finish";
   live.paused = false;
@@ -2058,7 +2187,7 @@ $("#liveHome").addEventListener("click", async () => {
 });
 
 $("#liveCancel").addEventListener("click", async () => {
-  if (!confirm("Cancel this scan? The drone stops and nothing is saved.")) return;
+  if (!await askUser("Cancel this scan?", "The drone stops and nothing from this scan is saved.", "Cancel scan")) return;
   await tell("cancel");
   await poll();
   showLive();
