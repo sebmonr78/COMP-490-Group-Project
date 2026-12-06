@@ -69,7 +69,7 @@ needs on the computer:
 | `brain` conda env | `bash setup/setup_brain.sh` | the flight, the map, finding objects |
 | `splat` conda env (NVIDIA GPU) | `bash setup/setup_splat.sh` | the 3D scan, and the maps made from it |
 | HSSD houses (~17 GB) | `simulation/README.md`, section 7 | the house it flies in |
-| Fast-FoundationStereo (optional) | `ffs` env, weights in `~/third_party/Fast-FoundationStereo` (NVIDIA's licence, HuggingFace) | sharper depth; without it OpenCV stereo is used |
+| Fast-FoundationStereo (optional, NVIDIA GPU) | `bash setup/setup_ffs.sh` (the `ffs` env, the code in `~/third_party/Fast-FoundationStereo`, NVIDIA's c-ffs weights under their Open Model Agreement) | a sharper 3D scan; without it OpenCV stereo is used and everything else is the same |
 
 New scan and Rescan check these first and list anything missing, so
 nothing flies that can't finish. A whole scan takes about 15 minutes with
