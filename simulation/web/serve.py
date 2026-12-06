@@ -34,7 +34,8 @@ computer (tools/lab_jobs.py, tools/house_lab.py, run_drone.sh):
     POST /api/addhouse  {scene, name}                 a house from HSSD into the Simulator
     GET  /api/catalogue the HSSD houses not added yet
     GET  /api/live      the running scan's newest camera picture: which one, and its lidar ring
-    GET  /api/live.png  that picture
+    GET  /api/live.jpg  that picture, as the flight writes it live (up to 10 a second)
+    GET  /api/live.png  that picture from the flight's recording (older flights)
     GET  /api/livemap.png  the drone's own map as it flies (the brain's, in its own frame)
 
 The app (home.html, what / opens) uses these: its scans, a new scan watched
@@ -333,6 +334,22 @@ def live_facts():
         except Exception:  # being replaced: the page asks again
             pass
 
+    # The flight writes its own live picture (cam.jpg, up to 10 a second):
+    # no need to dig in the recording.
+    # Which picture: the file's own time (it changes up to 10 times a second,
+    # live.json only 5).
+    got = facts.get("map") or {}
+    if got.get("cam"):
+        try:
+            written = (folder / "cam.jpg").stat()
+        except OSError:  # not yet, or being swapped
+            written = None
+        if written is not None:
+            facts.update(frame=f"cam{written.st_mtime_ns}", camera="jpg", lidar=got.get("lidar"),
+                         age=round(time.time() - written.st_mtime, 1))
+            got.pop("lidar", None)
+            return facts
+
     file, count = newest_frame()
     if file is None:
         return facts
@@ -607,6 +624,23 @@ class Lab(http.server.SimpleHTTPRequestHandler):
             self.send_response(200)
             self.send_header("Content-Type", "image/png")
             self.send_header("Content-Length", str(len(got)))
+            self.end_headers()
+            self.wfile.write(got)
+            return
+        if self.path.startswith("/api/live.jpg"):
+            folder = live_map_dir()
+            try:
+                got = (folder / "cam.jpg").read_bytes() if folder else None
+            except OSError:  # being swapped: the page asks again
+                got = None
+            if not got:
+                self.send_response(404)
+                self.end_headers()
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "image/jpeg")
+            self.send_header("Content-Length", str(len(got)))
+            self.send_header("Cache-Control", "no-store")
             self.end_headers()
             self.wfile.write(got)
             return

@@ -1950,11 +1950,52 @@ async function openMission() {
   clearInterval(live.timer);
   live.timer = setInterval(tickLive, 1000);
   tickLive();
+  feedLive(live.feed = (live.feed || 0) + 1);
 }
 
 function stopMission() {
   live.open = false;
   clearInterval(live.timer);
+}
+
+// The camera, where it is, and its map: asked for about 10 times a second
+// while it flies (the flight writes its picture up to 10 a second, where it
+// is 5 a second, the map once a second). One loop at a time: a newer one
+// (the mission page opened again) ends the older.
+async function feedLive(loop) {
+  if (!live.open || loop !== live.feed) return;
+  const started = Date.now();
+  // While it flies, every new picture and map; after, the last ones stay up.
+  if (live.stage === "fly" || live.stage === "prepare" || !live.picture) await feedOnce();
+  const flying = live.stage === "fly" || live.stage === "prepare";
+  setTimeout(() => feedLive(loop), Math.max(30, (flying ? 100 : 1000) - (Date.now() - started)));
+}
+
+async function feedOnce() {
+  try {
+    const facts = await api("/api/live");
+    live.facts = facts;
+    if (facts.map) {
+      // The flight's own word on whether it is paused (it acts on ours).
+      if (live.asked === null || live.asked === facts.map.paused) {
+        live.paused = !!facts.map.paused;
+        live.asked = null;
+      }
+      noteWhere(facts.map);
+    }
+    if (facts.frame && facts.frame !== live.frame) {
+      live.frame = facts.frame;
+      live.lidar = facts.lidar;
+      const picture = new Image();
+      // The flight's live picture is the right way round; its recording's is
+      // blue-for-red.
+      const fresh = facts.camera === "jpg";
+      picture.src = fresh ? `/api/live.jpg?f=${facts.frame}` : `/api/live.png?f=${facts.frame}`;
+      await picture.decode();
+      live.picture = fresh ? picture : swapped(picture);
+      drawLive();
+    }
+  } catch { /* the next one */ }
 }
 
 function showLive() {
@@ -2051,32 +2092,8 @@ async function tickLive() {
 
   if (tickLive.n = (tickLive.n || 0) + 1, tickLive.n % 2 === 0) await poll();
   if (live.stage === "done") showFound();
-
-  // While it flies, every new picture and map; after, the last ones stay up.
-  if (live.stage !== "fly" && live.stage !== "prepare" && live.picture) return;
-
-  try {
-    const facts = await api("/api/live");
-    live.facts = facts;
-    if (facts.map) {
-      // The flight's own word on whether it is paused (it acts on ours).
-      if (live.asked === null || live.asked === facts.map.paused) {
-        live.paused = !!facts.map.paused;
-        live.asked = null;
-      }
-      noteWhere(facts.map);
-    }
-    if (facts.frame && facts.frame !== live.frame) {
-      live.frame = facts.frame;
-      live.lidar = facts.lidar;
-      const picture = new Image();
-      picture.src = `/api/live.png?f=${facts.frame}`;
-      await picture.decode();
-      live.picture = swapped(picture);
-      drawLive();
-    }
-    showLive();
-  } catch { /* next second */ }
+  // The camera and the map come in by feedLive, many times a second.
+  showLive();
 }
 
 // Where it is now, and its map, as the flight wrote them.
@@ -2087,10 +2104,12 @@ async function noteWhere(map) {
     if (!last || Math.hypot(p[0] - last[0], p[1] - last[1]) > 0.05) live.trail.push(p);
     if (live.trail.length > 4000) live.trail.shift();
   }
-  if (map.grid && map.t !== live.mapStamp) {
-    live.mapStamp = map.t;
+  // map_t: which map picture it is (t changes with every note, 5 a second).
+  const stamp = map.map_t ?? map.t;
+  if (map.grid && stamp !== live.mapStamp) {
+    live.mapStamp = stamp;
     const picture = new Image();
-    picture.src = `/api/livemap.png?t=${map.t}`;
+    picture.src = `/api/livemap.png?t=${stamp}`;
     try {
       await picture.decode();
       live.mapPic = picture;

@@ -1394,33 +1394,70 @@ class DroneApp(Examiner):
                 self._trace(state, truth)
 
     def _write_live(self):
-        """For DELTA Home's mission screen (env DELTA_LIVE, a folder), once a
-        second: the brain's own map as it stands (map.png: floor, what stands
-        on it, the rest see-through) and where the brain believes the drone
-        is (live.json) -- both in the brain's own frame, the dock at the
-        origin. Nothing of the truth: no alignment, no true pose."""
+        """For DELTA Home's mission screen (env DELTA_LIVE, a folder):
+        - cam.jpg, the left lens as the drone sees it now, up to 10 a second
+          (only when a new picture came);
+        - live.json, 5 a second: where the brain believes the drone is, the
+          lidar ring, which camera picture is the newest;
+        - map.png, once a second: the brain's own map as it stands (floor,
+          what stands on it, the rest see-through).
+        All in the brain's own frame, the dock at the origin. Nothing of the
+        truth: no alignment, no true pose. Each file is written whole and
+        swapped in, so the server never reads half of one."""
         folder = os.environ.get("DELTA_LIVE")
 
-        if not folder or time.monotonic() - getattr(self, "_live_at", 0.0) < 1.0:
+        if not folder:
             return
 
-        self._live_at = time.monotonic()
+        now = time.monotonic()
+        folder = Path(folder)
+
+        if now - getattr(self, "_live_cam_at", 0.0) >= 0.1 and self.last_glasses is not None \
+                and id(self.last_glasses) != getattr(self, "_live_cam_of", None):
+            self._live_cam_at = now
+            self._live_cam_of = id(self.last_glasses)
+            left = self.last_glasses["left"]
+            # The lens gives red-green-blue; the JPEG writer wants blue first.
+            left = left[..., 2::-1] if left.ndim == 3 and left.shape[2] >= 3 else left
+            ok, jpg = cv2.imencode(".jpg", np.ascontiguousarray(left), [cv2.IMWRITE_JPEG_QUALITY, 80])
+
+            if ok:
+                folder.mkdir(parents=True, exist_ok=True)
+                part = folder / "cam.part.jpg"
+                part.write_bytes(jpg.tobytes())
+                os.replace(part, folder / "cam.jpg")
+                self._live_cam_n = getattr(self, "_live_cam_n", 0) + 1
+
+        if now - getattr(self, "_live_at", 0.0) < 0.2:
+            return
+
+        self._live_at = now
         state = self.brain.state if self.brain else None
         arrays = self.brain.state_arrays if self.brain else {}
-        folder = Path(folder)
         folder.mkdir(parents=True, exist_ok=True)
         facts = {"t": round(time.time(), 2), "paused": bool(self.script and self.script.paused),
                  "label": self.script.label if self.script else None,
-                 "flying": bool(self.world.drone.flying)}
+                 "flying": bool(self.world.drone.flying),
+                 "cam": getattr(self, "_live_cam_n", 0)}
 
         if state and "pose" in state:
             pose = state["pose"]
             facts["pose"] = {"x": round(float(pose["x"]), 3), "y": round(float(pose["y"]), 3),
                              "yaw": round(float(pose["yaw"]), 4)}
 
+        ranges = (self.last_glasses or {}).get("lidar", getattr(self, "_lidar_scan", None))
+        if ranges is not None:
+            facts["lidar"] = [round(float(r), 2) if np.isfinite(r) else 0 for r in ranges]
+
         grid = arrays.get("grid") if state and "grid" in state else None
 
-        if grid is not None:
+        if grid is not None and now - getattr(self, "_live_map_at", 0.0) < 1.0:
+            # The map picture stays as it was written last; its facts too.
+            if getattr(self, "_live_map", None):
+                facts.update(self._live_map)
+            grid = None
+        elif grid is not None:
+            self._live_map_at = now
             solid = arrays.get("solid")
             solid = solid if solid is not None and solid.shape == grid.shape else grid
             picture = np.zeros(grid.shape + (4,), np.uint8)              # BGRA
@@ -1433,9 +1470,13 @@ class DroneApp(Examiner):
                 part = folder / "map.part.png"
                 part.write_bytes(png.tobytes())
                 os.replace(part, folder / "map.png")
-                facts["grid"] = {"origin": [round(float(v), 3) for v in state["grid"]["origin"]],
-                                 "resolution": float(state["grid"]["resolution"]),
-                                 "size": [int(grid.shape[1]), int(grid.shape[0])]}
+                # map_t: which map picture this is, so the page fetches it
+                # only when it is new (t changes 5 times a second).
+                self._live_map = {"map_t": facts["t"],
+                                  "grid": {"origin": [round(float(v), 3) for v in state["grid"]["origin"]],
+                                           "resolution": float(state["grid"]["resolution"]),
+                                           "size": [int(grid.shape[1]), int(grid.shape[0])]}}
+                facts.update(self._live_map)
 
         part = folder / "live.part.json"
         part.write_text(json.dumps(facts))
