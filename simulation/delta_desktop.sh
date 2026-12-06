@@ -13,7 +13,7 @@
 # windows of Microsoft Edge (no address bar, no tabs) in their own profile,
 # so they open as windows of their own and keep their size.
 set -uo pipefail
-SIM=~/COMP-490-Group-Project/simulation
+SIM="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"   # wherever the repository was cloned
 PORT=8777
 URL=http://localhost:${PORT}
 LOG=/tmp/delta_desktop_server.log

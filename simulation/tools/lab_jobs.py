@@ -40,21 +40,27 @@ import sys
 import time
 from pathlib import Path
 
-import numpy as np
-
 HERE = Path(__file__).resolve().parent
 SIM = HERE.parent
 WEB = SIM / "web" / "data"
 SD = Path.home() / "delta-speedtest"
 SP = SD / "splat"
-PY = Path.home() / "miniconda3/envs/habitat/bin/python"
+HABITAT_PY = Path.home() / "miniconda3/envs/habitat/bin/python"
+# Scanning needs the habitat env. Renaming, deleting and editing need only
+# the standard library, and comparing only numpy + OpenCV: on a computer
+# without Habitat those run on whatever python runs this.
+PY = HABITAT_PY if HABITAT_PY.exists() else Path(sys.executable)
 SPY = Path.home() / "miniconda3/envs/splat/bin/python"
 REGISTRY = WEB / "houses.json"
 JOBS = WEB / "jobs"
 
 sys.path.insert(0, str(HERE))
 
-from scan_layout import BLOB, turn, unturn  # noqa: E402
+try:  # only the scanning steps use these (numpy, OpenCV, scipy, the scan tools)
+    import numpy as np
+    from scan_layout import BLOB, turn, unturn  # noqa: E402
+except ImportError:
+    pass
 
 
 # ---------------------------------------------------------------------------

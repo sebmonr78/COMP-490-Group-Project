@@ -1,0 +1,231 @@
+{
+ "houses": [
+  {
+   "id": "h2",
+   "name": "House 2",
+   "scene": "102816852",
+   "versions": [
+    {
+     "id": "",
+     "name": "original",
+     "saved": null,
+     "note": "the house as HSSD made it"
+    }
+   ],
+   "maps": [
+    {
+     "id": "2026-12-04_0033",
+     "folder": "drone2",
+     "when": "2026-12-04T00:33:00",
+     "version": "",
+     "scope": "whole house",
+     "run": "house852_scan",
+     "splat": "raw-house2_scan.splat",
+     "things": "things-house2_scan.npz",
+     "cameras": "data-house2-drone/cameras.npz",
+     "drone": "house852_scan"
+    }
+   ]
+  },
+  {
+   "id": "h3",
+   "name": "House 3",
+   "scene": "103997424_171030444",
+   "versions": [
+    {
+     "id": "",
+     "name": "original",
+     "saved": null,
+     "note": "the house as HSSD made it"
+    },
+    {
+     "id": "20261205-1141-table-out-sofa-moved-bed-in-ha",
+     "name": "table out, sofa moved, bed in hall",
+     "saved": "2026-12-05T11:41:46",
+     "base": "",
+     "note": "",
+     "objects": 116,
+     "changes": {
+      "removed": 1,
+      "moved": 1,
+      "added": 1
+     }
+    },
+    {
+     "id": "20261205-1337-kitchen-island-moved",
+     "name": "kitchen island moved",
+     "saved": "2026-12-05T13:37:20",
+     "base": "",
+     "note": "",
+     "objects": 116,
+     "changes": {
+      "removed": 0,
+      "moved": 1,
+      "added": 0
+     }
+    },
+    {
+     "id": "20261205-2149-save",
+     "name": "save",
+     "saved": "2026-12-05T21:49:40",
+     "base": "20261205-1141-table-out-sofa-moved-bed-in-ha",
+     "note": "",
+     "objects": 115,
+     "changes": {
+      "removed": 2,
+      "moved": 0,
+      "added": 1
+     }
+    }
+   ],
+   "maps": [
+    {
+     "id": "2026-12-04_1726",
+     "folder": "drone3",
+     "when": "2026-12-04T17:26:00",
+     "version": "",
+     "scope": "whole house",
+     "run": "house424_scan",
+     "splat": "raw-house424_scan.splat",
+     "things": "things-house424_scan.npz",
+     "cameras": "data-house424_scan/cameras.npz",
+     "drone": "house424_scan"
+    },
+    {
+     "id": "2026-12-05_1337",
+     "folder": "maps/h3/2026-12-05_1337",
+     "when": "2026-12-05T13:37:40",
+     "version": "20261205-1337-kitchen-island-moved",
+     "scope": "room: Dining room",
+     "base": "2026-12-04_1726",
+     "run": "lab_h3_2026-12-05_1337_room",
+     "splat": "raw-lab_h3_2026-12-05_1337.splat",
+     "things": "things-lab_h3_2026-12-05_1337.npz",
+     "cameras": "data-lab_h3_2026-12-05_1337/cameras.npz",
+     "drone": "house424_scan",
+     "area": [
+      [
+       -5.337,
+       2.566
+      ],
+      [
+       0.863,
+       2.575
+      ],
+      [
+       0.817,
+       -0.075
+      ],
+      [
+       1.217,
+       -0.274
+      ],
+      [
+       1.268,
+       -0.774
+      ],
+      [
+       6.668,
+       -0.766
+      ],
+      [
+       6.721,
+       -3.016
+      ],
+      [
+       -5.428,
+       -3.084
+      ],
+      [
+       -5.433,
+       -0.334
+      ],
+      [
+       -4.833,
+       -0.133
+      ],
+      [
+       -4.834,
+       0.917
+      ],
+      [
+       -5.335,
+       1.016
+      ]
+     ]
+    }
+   ],
+   "current": "20261205-1337-kitchen-island-moved",
+   "deleted": [
+    {
+     "id": "2026-12-05_1857",
+     "name": "after",
+     "folder": "maps/h3/2026-12-05_1857",
+     "when": "2026-12-05T18:57:43",
+     "version": "20261205-1337-kitchen-island-moved",
+     "scope": "room: Living room 2",
+     "base": "2026-12-05_1337",
+     "run": "lab_h3_2026-12-05_1857_room",
+     "splat": "raw-lab_h3_2026-12-05_1857.splat",
+     "things": "things-lab_h3_2026-12-05_1857.npz",
+     "cameras": "data-lab_h3_2026-12-05_1857/cameras.npz",
+     "drone": "house424_scan",
+     "area": [
+      [
+       7.074,
+       -2.974
+      ],
+      [
+       7.177,
+       -1.074
+      ],
+      [
+       8.427,
+       -1.126
+      ],
+      [
+       8.528,
+       -0.776
+      ],
+      [
+       9.528,
+       -0.778
+      ],
+      [
+       9.674,
+       -3.028
+      ]
+     ],
+     "deleted": "20261206-011548"
+    }
+   ]
+  },
+  {
+   "id": "h4",
+   "name": "House 4",
+   "scene": "103997895_171031182",
+   "versions": [
+    {
+     "id": "",
+     "name": "original",
+     "saved": null,
+     "note": "the house as HSSD made it"
+    }
+   ],
+   "maps": [
+    {
+     "id": "2026-12-05_1115",
+     "folder": "drone4",
+     "when": "2026-12-05T11:15:00",
+     "version": "",
+     "scope": "whole house",
+     "run": "house895_scan",
+     "splat": "raw-house895_scan.splat",
+     "things": "things-house895_scan.npz",
+     "cameras": "data-house895_scan/cameras.npz",
+     "drone": "house895_scan"
+    }
+   ]
+  }
+ ]
+}

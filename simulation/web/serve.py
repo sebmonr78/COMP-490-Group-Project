@@ -63,10 +63,12 @@ import argparse
 import http.server
 import json
 import os
+import shutil
 import signal
 import socketserver
 import struct
 import subprocess
+import sys
 import tempfile
 import time
 import zipfile
@@ -77,8 +79,15 @@ import account
 HERE = Path(__file__).resolve().parent
 SIM = HERE.parent
 TOOLS = SIM / "tools"
-PY = Path.home() / "miniconda3/envs/habitat/bin/python"
+HABITAT_PY = Path.home() / "miniconda3/envs/habitat/bin/python"
+HAS_HABITAT = HABITAT_PY.exists()
+# Renaming, deleting, editing (tools/lab_jobs.py) need only the standard
+# library: without Habitat they run on this python.
+PY = HABITAT_PY if HAS_HABITAT else Path(sys.executable)
 DATA = HERE / "data"
+SAMPLE = HERE / "sample"     # the sample houses, in git: a fresh clone starts with these
+# What needs the simulator itself (Habitat, the HSSD houses, the scan tools).
+NEEDS_HABITAT = {"/api/remap", "/api/newenv", "/api/addhouse", "/api/open", "/api/save", "/api/dock"}
 SPEED = Path.home() / "delta-speedtest"
 BUSY = "run_drone|delta.window|scan_house|lab_scan|splat_train|render_views"
 
@@ -87,6 +96,34 @@ running = {"process": None, "what": None, "job": None, "since": None}
 # the map is being made (the simulator itself is free then).
 viewer = {"process": None, "house": None}
 LANDED = {"depth", "export", "set", "train", "web", "greydep", "objects", "splice", "maps", "tidy"}
+
+
+def seed():
+    """A computer with no maps yet (a fresh clone): the sample houses are
+    copied in from web/sample, so the app has homes and scans to show.
+    Never over data that is already there."""
+    if (DATA / "houses.json").exists():
+        return
+    if SAMPLE.exists():
+        shutil.copytree(SAMPLE, DATA, dirs_exist_ok=True)
+        print(f"no maps yet: copied the sample houses in from {SAMPLE}", flush=True)
+    else:
+        (DATA / "houses.json").write_text(json.dumps({"houses": []}))
+
+
+_science = []
+
+
+def science_py():
+    """A python with numpy and OpenCV, which comparing two scans needs: the
+    habitat env's if there is one, else this one, else python3 on the PATH."""
+    if not _science:
+        for each in (HABITAT_PY, Path(sys.executable), shutil.which("python3")):
+            if each and Path(each).exists() and subprocess.run(
+                    [str(each), "-c", "import numpy, cv2"], capture_output=True).returncode == 0:
+                _science.append(Path(each))
+                break
+    return _science[0] if _science else None
 
 
 class Adopted:
@@ -356,13 +393,21 @@ def drone_status(user):
 
 
 def act(path, ask):
+    if path in NEEDS_HABITAT and not HAS_HABITAT:
+        raise RuntimeError("this needs the Habitat simulator set up on this computer (simulation/README.md). "
+                           "Without it you can look at the maps, compare scans, rename and delete")
+
     if path == "/api/save":
         with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as handle:
             json.dump(ask["edit"], handle)
         return quick([PY, TOOLS / "lab_jobs.py", "save", "--house", ask["house"], "--edit", handle.name])
 
     if path == "/api/compare":
-        return quick([PY, TOOLS / "lab_jobs.py", "compare", "--house", ask["house"], "--a", ask["a"], "--b", ask["b"],
+        python = science_py()
+        if python is None:
+            raise RuntimeError("comparing needs numpy and OpenCV for Python: "
+                               "pip install numpy opencv-python-headless, then start DELTA again")
+        return quick([python, TOOLS / "lab_jobs.py", "compare", "--house", ask["house"], "--a", ask["a"], "--b", ask["b"],
                       "--least", str(float(ask.get("least", 0.3)))])
 
     if path == "/api/finish":
@@ -647,6 +692,7 @@ class Threaded(socketserver.ThreadingMixIn, socketserver.TCPServer):
 
 def main(args):
     (DATA / "jobs").mkdir(parents=True, exist_ok=True)
+    seed()
     adopt()
 
     with Threaded(("", args.port), Lab) as server:
