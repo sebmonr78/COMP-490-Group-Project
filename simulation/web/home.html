@@ -21,6 +21,11 @@
         <svg viewBox="0 0 24 24"><path d="M4 11 12 4l8 7v9h-5v-6H9v6H4Z" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"/></svg>
         Dashboard
       </button>
+      <button class="nav" data-page="drone">
+        <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="1.9"/><ellipse cx="12" cy="12" rx="8" ry="3" fill="none" stroke="currentColor" stroke-width="1.4"/><ellipse cx="12" cy="12" rx="3" ry="8" fill="none" stroke="currentColor" stroke-width="1.4"/></svg>
+        My drone
+        <span id="navBattery" class="navBattery hidden"></span>
+      </button>
       <button class="nav" data-page="envs">
         <svg viewBox="0 0 24 24"><rect x="4" y="4" width="7" height="7" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.9"/><rect x="13" y="4" width="7" height="7" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.9"/><rect x="4" y="13" width="7" height="7" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.9"/><rect x="13" y="13" width="7" height="7" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.9"/></svg>
         My environments
@@ -46,6 +51,13 @@
     </button>
 
     <div class="menuFoot"><span id="droneDot" class="dot"></span><span id="droneStatus">Drone on its dock</span></div>
+    <div class="account">
+      <span id="avatar" class="avatar">?</span>
+      <span class="who"><b id="whoName">&nbsp;</b><small id="whoEmail" class="dim"></small></span>
+      <button id="signOut" class="icon ghost" title="Sign out" aria-label="Sign out">
+        <svg viewBox="0 0 24 24"><path d="M14 4h4a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-4M10 16l-4-4 4-4M6 12h10" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </button>
+    </div>
   </nav>
 
   <main class="pages">
@@ -58,6 +70,13 @@
           <p class="dim" id="dashSub">Your drone maps your home and finds things in it.</p>
         </div>
       </header>
+
+      <!-- The drone at a glance: one click to My drone. -->
+      <button id="dashDrone" class="dashDrone" data-go="drone">
+        <span class="miniDrone"><svg viewBox="0 0 40 40"><circle cx="20" cy="20" r="15" fill="none" stroke="currentColor" stroke-width="2"/><ellipse cx="20" cy="20" rx="15" ry="5.5" fill="none" stroke="currentColor" stroke-width="1.3" opacity="0.6"/><ellipse cx="20" cy="20" rx="5.5" ry="15" fill="none" stroke="currentColor" stroke-width="1.3" opacity="0.6"/></svg></span>
+        <span class="liveText"><b id="dashDroneName">Your drone</b><small id="dashDroneWords">Checking…</small></span>
+        <span id="dashDroneStats" class="dashStats"></span>
+      </button>
 
       <button id="dashMission" class="missionBanner hidden">
         <span class="pulse"></span>
@@ -377,6 +396,8 @@
           <span id="liveWhat" class="dim"></span>
         </div>
         <div class="liveActions">
+          <span id="liveBattery" class="chipStat hidden" title="The drone's battery"></span>
+          <span id="liveLeft" class="chipStat hidden" title="How long it has been going, and about how long is left"></span>
           <span id="liveClock" class="clock">0:00</span>
           <button id="livePause" title="Hold where it is">
             <svg viewBox="0 0 24 24"><path d="M8 5v14M16 5v14" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/></svg>
@@ -414,6 +435,132 @@
             <li data-stage="done"><b>Ready</b><small>Open it to look around</small></li>
           </ol>
         </aside>
+      </div>
+    </section>
+
+    <!-- ============================================================ My drone -->
+    <section id="page-drone" class="page scroll hidden">
+      <header class="pageHead">
+        <div>
+          <h1 id="droneTitle">My drone</h1>
+          <p class="dim" id="droneSub">Connect your drone to start scanning.</p>
+        </div>
+        <div id="droneHeadActions" class="headActions hidden">
+          <button id="droneRename" class="ghost">
+            <svg viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>
+            Rename
+          </button>
+          <button id="droneDisconnect">Disconnect</button>
+        </div>
+      </header>
+
+      <div id="droneNote" class="notice hidden"></div>
+
+      <!-- Not paired yet, or paired and disconnected. -->
+      <div id="droneConnect" class="connectBox hidden">
+        <svg class="connectArt" viewBox="0 0 200 200" aria-hidden="true">
+          <circle cx="100" cy="100" r="88" fill="none" stroke="#5b8cff" stroke-opacity="0.18" stroke-width="2" class="ring r1"/>
+          <circle cx="100" cy="100" r="74" fill="none" stroke="#5b8cff" stroke-opacity="0.28" stroke-width="2" class="ring r2"/>
+          <circle cx="100" cy="100" r="50" fill="none" stroke="#8fb0ff" stroke-width="2.2"/>
+          <ellipse cx="100" cy="100" rx="50" ry="18" fill="none" stroke="#8fb0ff" stroke-opacity="0.55" stroke-width="1.5"/>
+          <ellipse cx="100" cy="100" rx="18" ry="50" fill="none" stroke="#8fb0ff" stroke-opacity="0.55" stroke-width="1.5"/>
+          <rect x="85" y="90" width="30" height="20" rx="5" fill="#161a23" stroke="#eceef3" stroke-width="2"/>
+          <circle cx="93" cy="100" r="3.2" fill="#5b8cff"/><circle cx="107" cy="100" r="3.2" fill="#5b8cff"/>
+        </svg>
+        <h2 id="connectTitle">Connect your drone</h2>
+        <p class="dim" id="connectWords">Switch the drone on and keep it near this computer. Search for it, or type the SSID printed on the label under it.</p>
+
+        <div id="connectNew">
+          <button class="primary big" id="droneSearch">
+            <svg viewBox="0 0 24 24"><path d="M5 12.5a10 10 0 0 1 14 0M8 15.5a5.5 5.5 0 0 1 8 0" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><circle cx="12" cy="18.5" r="1.6" fill="currentColor"/></svg>
+            Search for drones nearby
+          </button>
+          <div id="droneFound" class="foundList"></div>
+          <div class="or"><span>or type it in</span></div>
+          <form id="connectForm" class="connectForm" novalidate>
+            <label class="field"><span>SSID on the label</span><input id="ssid" placeholder="DELTA-XXXX" autocomplete="off" spellcheck="false"></label>
+            <label class="field"><span>Give it a name <em>(optional)</em></span><input id="droneNameIn" placeholder="My drone" maxlength="40"></label>
+            <button class="primary" type="submit" id="connectGo">Connect</button>
+          </form>
+          <p class="tiny dim">The drone is simulated for now: its label reads <b>DELTA-4F2A</b>.</p>
+        </div>
+
+        <div id="connectOff" class="hidden">
+          <button class="primary big" id="droneReconnect">Reconnect</button>
+          <button class="link forget" id="droneForget">Forget this drone</button>
+        </div>
+
+        <div id="connecting" class="connecting hidden"><span class="spinner"></span><span id="connectingWords">Connecting…</span></div>
+        <div id="connectError" class="error hidden"></div>
+      </div>
+
+      <!-- Connected: how it is, what it is doing. -->
+      <div id="droneBoard" class="droneBoard hidden">
+        <div class="droneHero card">
+          <svg class="heroDrone" viewBox="0 0 120 120" aria-hidden="true">
+            <circle cx="60" cy="60" r="44" fill="none" stroke="#8fb0ff" stroke-width="2.4"/>
+            <ellipse cx="60" cy="60" rx="44" ry="15" fill="none" stroke="#8fb0ff" stroke-opacity="0.5" stroke-width="1.6"/>
+            <ellipse cx="60" cy="60" rx="15" ry="44" fill="none" stroke="#8fb0ff" stroke-opacity="0.5" stroke-width="1.6"/>
+            <rect x="47" y="52" width="26" height="16" rx="4" fill="#161a23" stroke="#eceef3" stroke-width="2"/>
+            <circle cx="54" cy="60" r="2.6" fill="#5b8cff"/><circle cx="66" cy="60" r="2.6" fill="#5b8cff"/>
+          </svg>
+          <div class="heroWords">
+            <div class="heroTop">
+              <h2 id="heroName">My drone</h2>
+              <span id="heroPill" class="pill"></span>
+            </div>
+            <div class="dim" id="heroSsid"></div>
+            <div id="heroMission" class="heroMission"></div>
+          </div>
+        </div>
+
+        <div class="statGrid">
+          <div class="card stat">
+            <div class="statHead">Battery</div>
+            <div class="battery"><div class="cell"><i id="batFill"></i></div><span class="nub"></span><svg id="batBolt" class="bolt hidden" viewBox="0 0 24 24"><path d="M13 2 4 14h7l-1 8 9-12h-7Z" fill="currentColor"/></svg></div>
+            <div class="big" id="batPct">–</div>
+            <small class="dim" id="batWords"></small>
+          </div>
+          <div class="card stat">
+            <div class="statHead">Processor</div>
+            <div class="big" id="cpuPct">–</div>
+            <div class="bar"><i id="cpuBar"></i></div>
+            <small class="dim" id="cpuWords"></small>
+          </div>
+          <div class="card stat">
+            <div class="statHead">Temperature</div>
+            <div class="temps">
+              <div><span class="dim">Processor</span><b id="cpuTemp">–</b><div class="bar"><i id="cpuTempBar"></i></div></div>
+              <div><span class="dim">Battery</span><b id="batTemp">–</b><div class="bar"><i id="batTempBar"></i></div></div>
+            </div>
+            <small class="dim" id="tempWords"></small>
+          </div>
+          <div class="card stat">
+            <div class="statHead">Memory &amp; storage</div>
+            <div class="temps">
+              <div><span class="dim">Memory</span><b id="memText">–</b><div class="bar"><i id="memBar"></i></div></div>
+              <div><span class="dim">Storage</span><b id="diskText">–</b><div class="bar"><i id="diskBar"></i></div></div>
+            </div>
+          </div>
+          <div class="card stat">
+            <div class="statHead">Connection</div>
+            <div class="signal" id="signalBars"><i></i><i></i><i></i><i></i></div>
+            <div class="big small" id="signalWords">–</div>
+            <small class="dim" id="connWords"></small>
+          </div>
+          <div class="card stat">
+            <div class="statHead">Flights</div>
+            <div class="big" id="flightCount">–</div>
+            <small class="dim" id="flightWords"></small>
+          </div>
+        </div>
+
+        <div class="card hardware">
+          <div class="statHead">About this drone</div>
+          <dl id="hardware"></dl>
+          <div class="sensors" id="sensors"></div>
+        </div>
+        <p class="tiny dim">The drone is simulated: these readings are made up, but follow what it is doing (they drain, warm up and load up while it scans, and recover on the dock). The scan times are real.</p>
       </div>
     </section>
 
@@ -490,6 +637,17 @@
 </dialog>
 
 <!-- Are you sure? (the app's own, not the browser's) -->
+<dialog id="droneNameDialog" class="dialog small">
+  <form method="dialog">
+    <h2>Name your drone</h2>
+    <label class="field"><span>Name</span><input id="droneNameEdit" maxlength="40" required></label>
+    <div class="buttons">
+      <button value="cancel" class="ghost" formnovalidate>Cancel</button>
+      <button value="go" class="primary">Save</button>
+    </div>
+  </form>
+</dialog>
+
 <dialog id="askDialog" class="dialog small">
   <form method="dialog">
     <h2 id="askTitle">Are you sure?</h2>

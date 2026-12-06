@@ -38,7 +38,22 @@ computer (tools/lab_jobs.py, tools/house_lab.py, run_drone.sh):
     GET  /api/livemap.png  the drone's own map as it flies (the brain's, in its own frame)
 
 The app (home.html, what / opens) uses these: its scans, a new scan watched
-live, find an object, compare two scans.
+live, find an object, compare two scans. It needs an account (web/account.py):
+
+    POST /api/register  {name, email, password}      make an account
+    POST /api/login     {email, password, keep}       sign in (a cookie)
+    POST /api/logout    {}                            sign out
+    GET  /api/me        who is signed in (401 if nobody)
+    GET  /api/drone     the paired drone: connection, battery, temperatures,
+                        CPU, the mission under way (running for, time left)
+    GET  /api/drone/nearby                            a pretend Wi-Fi search for drones
+    POST /api/drone/connect {ssid, name}              pair (the first time) and connect
+    POST /api/drone/disconnect | /reconnect | /forget | /rename {name}
+
+home.html sends you to login.html until you sign in. Deleting, editing an
+environment, Pause/Return home/Cancel and the app's own scans need a sign-in;
+a new scan from the app also needs the drone connected. The Simulator and the
+House lab are the team's tools and stay open.
 
 One simulator at a time: a remap or the window is refused while another
 runs -- the lab's own, or a DELTA run started anywhere else on this computer.
@@ -56,6 +71,8 @@ import tempfile
 import time
 import zipfile
 from pathlib import Path
+
+import account
 
 HERE = Path(__file__).resolve().parent
 SIM = HERE.parent
@@ -257,6 +274,33 @@ def quick(command):
     return json.loads(got.stdout.strip().splitlines()[-1])
 
 
+# What the app may only do signed in; and, for a scan, with its drone connected.
+SIGNED_IN = {"/api/newenv", "/api/envedit", "/api/delete", "/api/deletehouse", "/api/finish"}
+
+
+def guard(path, ask, user):
+    from_app = path in SIGNED_IN or (path == "/api/remap" and ask.get("scope") == "area")
+    if not from_app:
+        return
+    if user is None:
+        raise PermissionError("sign in first")
+    if path in ("/api/newenv", "/api/remap"):
+        drone = account._drone()
+        if drone["owner"] != user["id"] or not drone["connected"]:
+            raise PermissionError("connect your drone first (My drone)")
+
+
+def drone_status(user):
+    live = None
+    folder = live_map_dir()
+    if folder is not None and (folder / "live.json").exists():
+        try:
+            live = json.loads((folder / "live.json").read_text())
+        except Exception:  # being replaced
+            pass
+    return account.status(user, state()["running"], DATA / "jobs", live)
+
+
 def act(path, ask):
     if path == "/api/save":
         with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as handle:
@@ -411,13 +455,34 @@ class Lab(http.server.SimpleHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def user(self):
+        return account.user_of(account.ticket_in(self.headers.get("Cookie")))
+
+    def go(self, where):
+        self.send_response(302)
+        self.send_header("Location", where)
+        self.end_headers()
+
     def do_GET(self):
-        if self.path == "/":
+        page = self.path.split("?")[0]
+        if page == "/":
             # The app is the front door; the classic viewer stays at /index.html.
-            self.send_response(302)
-            self.send_header("Location", "/home.html")
-            self.end_headers()
-            return
+            return self.go("/home.html")
+        if page == "/home.html" and self.user() is None:
+            return self.go("/login.html")
+        if page == "/login.html" and self.user() is not None:
+            return self.go("/home.html")
+        if page == "/api/me":
+            user = self.user()
+            return self.answer(200, user) if user else self.answer(401, {"error": "not signed in",
+                                                                         "accounts": account.count()})
+        if page.startswith("/api/drone"):
+            user = self.user()
+            if user is None:
+                return self.answer(401, {"error": "not signed in"})
+            if page == "/api/drone/nearby":
+                return self.answer(200, account.nearby())
+            return self.answer(200, drone_status(user))
         if self.path.startswith("/api/state"):
             return self.answer(200, state())
         if self.path.startswith("/api/catalogue"):
@@ -451,13 +516,62 @@ class Lab(http.server.SimpleHTTPRequestHandler):
             return self.answer(200, live_facts())
         return super().do_GET()
 
+    def signed(self, body, cookie):
+        data = json.dumps(body).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Set-Cookie", cookie)
+        self.end_headers()
+        self.wfile.write(data)
+
+    def accounts(self, path, ask):
+        """Signing up, in and out, and the drone. False: not one of these."""
+        if path == "/api/register":
+            account.register(ask.get("name"), ask.get("email"), ask.get("password"))
+            path = "/api/login"
+        if path == "/api/login":
+            ticket, user, last = account.login(ask.get("email"), ask.get("password"), bool(ask.get("keep")))
+            cookie = f"{account.COOKIE}={ticket}; Path=/; HttpOnly; SameSite=Strict"
+            self.signed(user, cookie + (f"; Max-Age={last}" if ask.get("keep") else ""))
+            return True
+        if path == "/api/logout":
+            account.logout(account.ticket_in(self.headers.get("Cookie")))
+            self.signed({"signed_out": True}, f"{account.COOKIE}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0")
+            return True
+        if not path.startswith("/api/drone/"):
+            return False
+        user = self.user()
+        if user is None:
+            raise PermissionError("sign in first")
+        how = path.rsplit("/", 1)[-1]
+        if how == "connect":
+            got = account.connect(user, ask.get("ssid"), ask.get("name"))
+        elif how in ("disconnect", "forget"):
+            got = account.disconnect(user, forget=how == "forget")
+        elif how == "reconnect":
+            got = account.reconnect(user)
+        elif how == "rename":
+            got = account.rename(user, ask.get("name"))
+        else:
+            raise KeyError(path)
+        self.answer(200, got)
+        return True
+
     def do_POST(self):
         try:
             length = int(self.headers.get("Content-Length") or 0)
             ask = json.loads(self.rfile.read(length) or b"{}")
+            if self.accounts(self.path, ask):
+                return
+            guard(self.path, ask, self.user())
             self.answer(200, act(self.path, ask))
         except KeyError:
             self.answer(404, {"error": "no such action"})
+        except PermissionError as error:
+            self.answer(401 if "sign in" in str(error) or "password" in str(error) else 403, {"error": str(error)})
+        except (ValueError, LookupError) as error:
+            self.answer(400, {"error": str(error)})
         except Exception as error:  # shown on the page
             self.answer(409, {"error": str(error)})
 

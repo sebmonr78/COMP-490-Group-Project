@@ -104,6 +104,11 @@ async function api(path, body) {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
   });
   const got = await asked.json().catch(() => ({}));
+  if (asked.status === 401 && state.server) {
+    // Signed out (the ticket ran out, or signed out in another window).
+    location.href = "login.html";
+    throw new Error("sign in again");
+  }
   if (!asked.ok || got.error) throw new Error(got.error || asked.statusText);
   return got;
 }
@@ -198,8 +203,8 @@ function tag(ink, words, [x, y], scale) {
 // ---------------------------------------------------------------------------
 // Pages and the menu
 
-const PAGES = ["dash", "envs", "env", "new", "mission", "sim"];
-const MENU = { dash: "dash", envs: "envs", env: "envs", new: "new", mission: "dash", sim: "sim" };
+const PAGES = ["dash", "drone", "envs", "env", "new", "mission", "sim"];
+const MENU = { dash: "dash", drone: "drone", envs: "envs", env: "envs", new: "new", mission: "dash", sim: "sim" };
 
 function show(page) {
   state.page = page;
@@ -211,10 +216,12 @@ function show(page) {
 
 async function go(where, extra = {}) {
   if (where === "dash") { renderDash(); show("dash"); }
+  else if (where === "drone") { show("drone"); paintDrone(); pollDrone(); }
   else if (where === "envs") { renderEnvs(); show("envs"); }
   else if (where === "env") { show("env"); await openEnv(extra.home, extra.scan); }
   else if (where === "new" || where === "new-fresh" || where === "new-existing") {
     if (scanJob() && state.running?.alive) return openMission();
+    if (!droneReady()) return needDrone();
     startWizard(where === "new" ? null : where === "new-fresh" ? "fresh" : "existing", extra.home);
     show("new");
   } else if (where === "compare") openCompareFromMenu();
@@ -1186,6 +1193,7 @@ addEventListener("resize", () => { size(); drawLive(); drawLiveMap(); if (wiz.fl
 $("#emptyScan").addEventListener("click", () => go("new-existing"));
 $("#envRescan").addEventListener("click", () => {
   if (scanJob() && state.running?.alive) return openMission();
+  if (!droneReady()) return needDrone();
   startWizard("existing", state.home.id);
   show("new");
 });
@@ -1831,10 +1839,13 @@ function noteRunning(got) {
 
   // The menu's line about the drone.
   const stage = job ? STAGE[job.step] : null;
-  $("#droneStatus").textContent = !state.server ? "Viewing only (no server)"
-    : going ? (stage === "fly" ? (live.paused ? "Drone paused" : "Drone scanning") : stage === "prepare" ? "Getting ready" : "Making the map")
-    : busy ? "Simulator in use" : "Drone on its dock";
-  $("#droneDot").className = "dot" + (going || busy ? " busy" : "");
+  if (!state.server || going || busy || !drone.got) {
+    // Otherwise the drone's own line (paintDrone): battery, connected or not.
+    $("#droneStatus").textContent = !state.server ? "Viewing only (no server)"
+      : going ? (stage === "fly" ? (live.paused ? "Drone paused" : "Drone scanning") : stage === "prepare" ? "Getting ready" : "Making the map")
+      : busy ? "Simulator in use" : "Drone on its dock";
+    $("#droneDot").className = "dot" + (going || busy ? " busy" : "");
+  }
 
   $("#liveCard").classList.toggle("hidden", !going || state.page === "mission");
   $("#dashMission").classList.toggle("hidden", !going);
@@ -2305,6 +2316,310 @@ $("#liveOpen").addEventListener("click", async () => {
 });
 
 // ---------------------------------------------------------------------------
+// The account, and the drone paired to it (web/account.py). The drone is
+// simulated: its readings are made up but follow what it is doing; the scan
+// times (running for, time left) are real.
+
+const drone = { got: null, me: null, timer: null };
+const droneReady = () => !state.server || !!drone.got?.connected;
+
+const span = (s) => {
+  s = Math.max(0, Math.round(s));
+  if (s < 60) return `${s} s`;
+  const m = Math.round(s / 60);
+  return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${m % 60 ? `${m % 60} min` : ""}`.trim();
+};
+const clock = (t) => new Date(t * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+const dayAt = (t) => new Date(t * 1000).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+const STAGE_WORDS = { prepare: "Getting ready", fly: "Flying and scanning", build: "Back on its dock, building the 3D map",
+                      objects: "Finding objects", maps: "Making the maps", done: "Done" };
+
+async function whoAmI() {
+  try {
+    const asked = await fetch("/api/me");
+    if (asked.status === 401) { location.href = "login.html"; return false; }
+    drone.me = await asked.json();
+  } catch {
+    return true;            // plain files, no server: looking only
+  }
+  const me = drone.me;
+  $("#avatar").textContent = me.name.split(/\s+/).map((w) => w[0]).join("").slice(0, 2).toUpperCase();
+  $("#whoName").textContent = me.name;
+  $("#whoEmail").textContent = me.email;
+  return true;
+}
+
+$("#signOut").addEventListener("click", async () => {
+  if (!await askUser("Sign out?", "You'll need your email and password to come back in.", "Sign out", false)) return;
+  await fetch("/api/logout", { method: "POST" });
+  location.href = "login.html";
+});
+
+async function pollDrone() {
+  if (!state.server) return;
+  try {
+    drone.got = await api("/api/drone");
+  } catch { return; }
+  paintDrone();
+}
+
+function needDrone() {
+  note("Connect your drone first: a scan needs it switched on and connected.");
+  go("drone");
+}
+
+function note(words) {
+  const box = $("#droneNote");
+  box.textContent = words;
+  box.classList.toggle("hidden", !words);
+}
+
+const level = (pct) => (pct > 50 ? "good" : pct > 20 ? "mid" : "low");
+const fill = (id, frac, cls) => {
+  const bar = $(id);
+  bar.style.width = `${Math.max(0, Math.min(1, frac)) * 100}%`;
+  bar.className = cls || "";
+};
+
+// Everywhere the drone shows: the menu, the dashboard, My drone, the mission.
+function paintDrone() {
+  const d = drone.got;
+  const on = !!d?.connected;
+  const m = d?.mission;
+
+  // The menu's line.
+  if (d && !m) {
+    $("#droneStatus").textContent = !d.paired ? "No drone connected" : !on ? "Drone disconnected"
+      : d.charging ? `On its dock · charging ${d.battery}%` : `On its dock · ${d.battery}%`;
+    $("#droneDot").className = "dot" + (on ? "" : " off");
+  }
+  $("#navBattery").classList.toggle("hidden", !on);
+  if (on) {
+    $("#navBattery").textContent = `${d.battery}%`;
+    $("#navBattery").className = `navBattery ${level(d.battery)}`;
+  }
+
+  // The dashboard's card.
+  $("#dashDroneName").textContent = d?.paired ? d.name : "Connect your drone";
+  $("#dashDroneWords").textContent = !d ? "Checking…" : !d.paired ? "Pair it once, then start scanning"
+    : !on ? `${d.ssid} is disconnected · click to reconnect`
+    : m ? `${STAGE_WORDS[m.stage]} · ${m.overdue ? "almost done" : `about ${span(m.left_s)} left`}`
+    : `${d.ssid} · ${d.doing}`;
+  $("#dashDroneStats").innerHTML = on
+    ? `<span class="dstat ${level(d.battery)}">${d.charging ? "⚡ " : ""}${d.battery}%</span>`
+      + `<span class="dstat">${d.cpu_temp} °C</span><span class="dstat">CPU ${d.cpu}%</span>`
+    : '<span class="go">Connect</span>';
+
+  // The mission screen's chips.
+  $("#liveBattery").classList.toggle("hidden", !on || !m);
+  $("#liveLeft").classList.toggle("hidden", !m);
+  if (m) {
+    if (on) {
+      $("#liveBattery").textContent = `Battery ${d.battery}%`;
+      $("#liveBattery").className = `chipStat ${level(d.battery)}`;
+    }
+    $("#liveLeft").textContent = m.stage === "done" ? "Done"
+      : m.overdue ? "Almost done" : `About ${span(m.left_s)} left`;
+  }
+
+  if (state.page === "drone") paintDronePage();
+}
+
+function paintDronePage() {
+  const d = drone.got;
+  if (!d) return;
+  const on = d.connected;
+  $("#droneConnect").classList.toggle("hidden", on);
+  $("#droneBoard").classList.toggle("hidden", !on);
+  $("#droneHeadActions").classList.toggle("hidden", !on);
+
+  if (!on) {
+    $("#connectNew").classList.toggle("hidden", d.paired);
+    $("#connectOff").classList.toggle("hidden", !d.paired);
+    $("#droneTitle").textContent = d.paired ? d.name : "My drone";
+    $("#droneSub").textContent = d.paired ? `${d.ssid} · paired to your account` : "Connect your drone to start scanning.";
+    $("#connectTitle").textContent = d.paired ? `${d.name} is disconnected` : "Connect your drone";
+    $("#connectWords").textContent = d.paired
+      ? "Make sure it is switched on and near this computer, then reconnect."
+      : "Switch the drone on and keep it near this computer. Search for it, or type the SSID printed on the label under it.";
+    return;
+  }
+
+  note("");
+  const m = d.mission;
+  $("#droneTitle").textContent = d.name;
+  $("#droneSub").textContent = `Paired ${d.paired_at ? dayAt(d.paired_at) : ""} · connected for ${span(Date.now() / 1000 - d.connected_since)}`;
+  $("#heroName").textContent = d.name;
+  $("#heroSsid").textContent = `${d.ssid} · ${d.where}`;
+  const pill = $("#heroPill");
+  pill.className = `pill ${m ? (m.stage === "fly" ? "live" : "busy") : d.charging ? "charge" : "ok"}`;
+  pill.innerHTML = m ? `${m.stage === "fly" && !m.paused ? '<span class="pulse"></span>' : ""}${m.paused ? "Paused" : STAGE_WORDS[m.stage]}`
+    : d.charging ? "Charging" : "Ready";
+
+  // The mission: how long it has been going, and about how long is left.
+  const box = $("#heroMission");
+  if (m) {
+    const whole = m.running_s + m.left_s;
+    const home = homeOf(m.house)?.name || "";
+    box.innerHTML = `<div class="mTitle"><b>${escape(m.name)}</b>${home ? ` · ${escape(home)}` : ""}</div>`
+      + `<div class="progress"><i style="width:${Math.min(98, (m.running_s / whole) * 100)}%"></i></div>`
+      + `<div class="mFacts"><span>Running for <b>${span(m.running_s)}</b></span>`
+      + `<span>${m.overdue ? "<b>Almost done</b> · taking longer than usual" : `About <b>${span(m.left_s)}</b> left`}</span>`
+      + `<span>Started ${clock(m.started)}${m.overdue ? "" : ` · done around <b>${clock(Date.now() / 1000 + m.left_s)}</b>`}</span></div>`
+      + '<button class="primary small" data-go="mission">Watch live</button>';
+  } else if (d.last) {
+    const l = d.last;
+    const home = homeOf(l.house)?.name || "";
+    const result = { done: "finished", cancelled: "cancelled", failed: "stopped early" }[l.result] || l.result;
+    box.innerHTML = `<div class="mTitle dim">Last scan</div><div><b>${escape(l.name)}</b>${home ? ` · ${escape(home)}` : ""} — ${result}`
+      + `, took ${span(l.ended - l.started)}</div><small class="dim">${dayAt(l.started)} to ${clock(l.ended)}</small>`;
+  } else {
+    box.innerHTML = '<div class="dim">No scans yet with this drone.</div><button class="primary small" data-go="new">Start a scan</button>';
+  }
+
+  // Battery.
+  $("#batPct").textContent = `${d.battery}%`;
+  fill("#batFill", d.battery / 100, level(d.battery));
+  $("#batBolt").classList.toggle("hidden", !d.charging);
+  $("#batWords").textContent = d.charging
+    ? (d.full_in_min > 0 ? `Charging on its dock · full in about ${span(d.full_in_min * 60)}` : "Charging · nearly full")
+    : m && m.stage === "fly" ? `About ${span(d.battery_minutes * 60)} of flying left`
+    : `Enough for about ${span(d.battery_minutes * 60)} of scanning`;
+
+  // Processor.
+  $("#cpuPct").textContent = `${d.cpu}%`;
+  fill("#cpuBar", d.cpu / 100, d.cpu > 85 ? "low" : d.cpu > 60 ? "mid" : "good");
+  $("#cpuWords").textContent = `${d.hardware.computer} · ${m?.stage === "fly" ? "cameras, lidar and the map" : "idle"}`;
+
+  // Temperatures: the Pi slows itself down at 85 °C; a battery should stay under 45 °C.
+  $("#cpuTemp").textContent = `${d.cpu_temp} °C`;
+  $("#batTemp").textContent = `${d.battery_temp} °C`;
+  fill("#cpuTempBar", (d.cpu_temp - 25) / 60, d.cpu_temp > 80 ? "low" : d.cpu_temp > 70 ? "mid" : "good");
+  fill("#batTempBar", (d.battery_temp - 15) / 30, d.battery_temp > 42 ? "low" : d.battery_temp > 38 ? "mid" : "good");
+  $("#tempWords").textContent = d.cpu_temp > 80 ? "Running hot: it slows down at 85 °C"
+    : d.battery_temp > 42 ? "Battery warm: let it cool before the next scan" : "All normal";
+
+  // Memory and storage.
+  const hw = d.hardware;
+  $("#memText").textContent = `${d.memory_used_gb} of ${hw.memory_gb} GB`;
+  fill("#memBar", d.memory_used_gb / hw.memory_gb, "good");
+  $("#diskText").textContent = `${d.storage_used_gb} of ${hw.storage_gb} GB`;
+  fill("#diskBar", d.storage_used_gb / hw.storage_gb, d.storage_used_gb / hw.storage_gb > 0.9 ? "low" : "good");
+
+  // Connection.
+  const bars = d.signal > 85 ? 4 : d.signal > 70 ? 3 : d.signal > 50 ? 2 : 1;
+  $$("#signalBars i").forEach((b, i) => b.classList.toggle("on", i < bars));
+  $("#signalWords").textContent = `${["", "Weak", "Fair", "Good", "Excellent"][bars]} · ${d.signal}%`;
+  $("#connWords").textContent = `Wi-Fi ${d.ssid} · connected for ${span(Date.now() / 1000 - d.connected_since)}`;
+
+  // Flights.
+  $("#flightCount").textContent = String(d.flights);
+  $("#flightWords").textContent = d.flights
+    ? `scan${d.flights === 1 ? "" : "s"} with this drone · ${span(d.flown_min * 60)} in the air`
+    : "No scans with this drone yet";
+
+  // About it.
+  $("#hardware").innerHTML = [["Model", hw.model], ["Computer", hw.computer], ["Software", hw.firmware],
+                              ["Battery", `${hw.battery_wh} Wh`], ["Wi-Fi name", d.ssid]]
+    .map(([k, v]) => `<dt>${k}</dt><dd>${escape(v)}</dd>`).join("");
+  $("#sensors").innerHTML = hw.sensors.map((s) => `<span class="sensor"><i></i>${escape(s)}</span>`).join("");
+}
+
+// Pairing: a search finds drones nearby; or the SSID typed from the label.
+async function connectTo(ssid, name) {
+  $("#connectError").classList.add("hidden");
+  $("#connecting").classList.remove("hidden");
+  $("#connectNew").classList.add("hidden");
+  $("#connectOff").classList.add("hidden");
+  const steps = ["Finding the drone…", "Connecting to its Wi-Fi…", "Pairing it with your account…"];
+  let n = 0;
+  $("#connectingWords").textContent = steps[0];
+  const ticker = setInterval(() => { $("#connectingWords").textContent = steps[Math.min(++n, steps.length - 1)]; }, 600);
+  try {
+    const got = await api("/api/drone/connect", { ssid, name });
+    clearInterval(ticker);
+    $("#connectingWords").textContent = got.paired ? "Paired. Welcome aboard!" : "Connected.";
+    await new Promise((r) => setTimeout(r, 700));
+  } catch (failure) {
+    clearInterval(ticker);
+    const box = $("#connectError");
+    box.textContent = failure.message.charAt(0).toUpperCase() + failure.message.slice(1) + ".";
+    box.classList.remove("hidden");
+  }
+  $("#connecting").classList.add("hidden");
+  await pollDrone();
+  paintDronePage();
+}
+
+$("#droneSearch").addEventListener("click", async () => {
+  const button = $("#droneSearch");
+  const box = $("#droneFound");
+  button.disabled = true;
+  box.innerHTML = '<div class="searching"><span class="spinner"></span>Looking for drones nearby…</div>';
+  $(".connectArt").classList.add("searching");
+  try {
+    const got = await api("/api/drone/nearby");
+    box.innerHTML = got.found.length ? "" : '<div class="dim">No drones found. Is it switched on?</div>';
+    for (const f of got.found) {
+      const row = document.createElement("button");
+      row.className = "found";
+      const bars = f.signal > 85 ? 4 : f.signal > 70 ? 3 : 2;
+      row.innerHTML = `<span class="signal small">${[0, 1, 2, 3].map((i) => `<i class="${i < bars ? "on" : ""}"></i>`).join("")}</span>`
+        + `<span class="liveText"><b>${escape(f.ssid)}</b><small>DELTA drone · signal ${f.signal}%</small></span><span class="go">Connect</span>`;
+      row.addEventListener("click", () => connectTo(f.ssid, $("#droneNameIn").value));
+      box.appendChild(row);
+    }
+  } catch (failure) {
+    box.innerHTML = `<div class="error">${escape(failure.message)}</div>`;
+  }
+  $(".connectArt").classList.remove("searching");
+  button.disabled = false;
+});
+
+$("#connectForm").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const ssid = $("#ssid").value.trim();
+  if (!ssid) {
+    $("#connectError").textContent = "Type the SSID from the label under your drone.";
+    $("#connectError").classList.remove("hidden");
+    return;
+  }
+  connectTo(ssid, $("#droneNameIn").value);
+});
+
+$("#droneReconnect").addEventListener("click", () => connectTo(drone.got.ssid));
+
+$("#droneForget").addEventListener("click", async () => {
+  const d = drone.got;
+  if (!await askUser(`Forget ${d.name}?`, `${d.ssid} is unpaired from your account. To use it again you'll pair it again, `
+                     + "or someone else can pair it to theirs. Your homes and scans stay.", "Forget drone")) return;
+  await api("/api/drone/forget", {});
+  await pollDrone();
+});
+
+$("#droneDisconnect").addEventListener("click", async () => {
+  const d = drone.got;
+  const out = !!d.mission;
+  if (!await askUser(`Disconnect from ${d.name}?`, out
+    ? "It is scanning right now: it carries on and comes home by itself, but you won't see it until you reconnect."
+    : "It stays paired to your account; reconnect any time. You can't start a scan while it is disconnected.",
+                     "Disconnect", false)) return;
+  await api("/api/drone/disconnect", {});
+  await pollDrone();
+});
+
+$("#droneRename").addEventListener("click", () => {
+  $("#droneNameEdit").value = drone.got?.name || "";
+  $("#droneNameDialog").showModal();
+});
+
+$("#droneNameDialog").addEventListener("close", async () => {
+  if ($("#droneNameDialog").returnValue !== "go") return;
+  await api("/api/drone/rename", { name: $("#droneNameEdit").value });
+  await pollDrone();
+});
+
+// ---------------------------------------------------------------------------
 // The Simulator, in the menu or a window of its own
 
 $("#simWindow").addEventListener("click", () => {
@@ -2314,15 +2629,21 @@ $("#simWindow").addEventListener("click", () => {
 // ---------------------------------------------------------------------------
 
 async function start() {
+  if (!await whoAmI()) return;
   requestAnimationFrame(frame);
   await loadHomes();
+  await pollDrone();
 
   const asked = new URLSearchParams(location.search);
   if (asked.get("home")) await go("env", { home: asked.get("home"), scan: asked.get("scan") });
   else if (scanJob() && state.running?.alive) openMission();
+  else if (state.server && !drone.got?.paired) go("drone");     // first time: pair the drone
   else go("dash");
 
-  if (state.server) setInterval(() => { if (state.page !== "mission") poll(); }, 3000);
+  if (state.server) {
+    setInterval(() => { if (state.page !== "mission") poll(); }, 3000);
+    setInterval(pollDrone, 3000);
+  }
 }
 
 start();
