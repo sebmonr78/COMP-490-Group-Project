@@ -106,13 +106,16 @@ class RigProcess:
 
         return None
 
-    def request(self, frame_id, translation, rotation_wxyz, lidar=None, movers=None):
+    def request(self, frame_id, translation, rotation_wxyz, lidar=None, movers=None, furniture=None):
         """Draw the rig's pictures from here (the rig agent's pose) -- and,
         given `lidar` as (the sphere's centre, the head's heading), cast the
         lidar's ring from there. `movers` (movers.Movers.poses()) are put
-        where the window's are first, so the pictures show them."""
+        where the window's are first, so the pictures show them; so is
+        `furniture` (the House lab editor's list, furniture.py), sent only
+        when it changed: (floor, list)."""
         self.busy = frame_id
-        self._connection.send((frame_id, frame_id % SLOTS, list(translation), list(rotation_wxyz), lidar, movers))
+        self._connection.send((frame_id, frame_id % SLOTS, list(translation), list(rotation_wxyz), lidar, movers,
+                               furniture))
 
     def close(self):
         try:
@@ -154,6 +157,7 @@ def _serve(connection, memory_name, stage, true_depth, lidar_spec=None):
         # No drone in this copy of the house: nothing of its own to skip.
         lidar = Lidar(lidar_spec, simulator, seed=11) if lidar_spec else None
         movers = {}
+        furniture = {}              # the House lab's moves (furniture.py), once any come
         connection.send("ready")
     except Exception as error:      # anything at all: say so, and the window draws them itself
         connection.send(f"the camera process could not start: {error!r}")
@@ -168,8 +172,12 @@ def _serve(connection, memory_name, stage, true_depth, lidar_spec=None):
         if message is None:
             break
 
-        frame_id, slot, translation, (w, x, y, z), lidar_pose, mover_poses = message
+        frame_id, slot, translation, (w, x, y, z), lidar_pose, mover_poses, moved = message
         mirror(simulator, mover_poses, movers)
+
+        if moved is not None:
+            from delta.furniture import mirror as mirror_furniture
+            mirror_furniture(simulator, scene_file, moved[0], moved[1], furniture)
         node.translation = mn.Vector3(*translation)
         node.rotation = mn.Quaternion(mn.Vector3(x, y, z), w)
 

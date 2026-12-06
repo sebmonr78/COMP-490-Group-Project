@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DELTA Simulator</title>
+<link rel="stylesheet" href="home.css">
+<link rel="stylesheet" href="sim.css">
+</head>
+<body class="simulator">
+
+<div class="app">
+  <!-- The world the drone will fly in: which house, which layout of it. -->
+  <aside class="rail">
+    <div class="brand">
+      <svg viewBox="0 0 24 24" class="logo" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3" fill="none" stroke="currentColor" stroke-width="2"/><path d="M3 10h18M10 10v11" stroke="currentColor" stroke-width="2"/></svg>
+      <span>DELTA <b>Simulator</b></span>
+    </div>
+
+    <div class="pickRow">
+      <select id="housePick" class="homePick" aria-label="House"></select>
+      <button id="addHouse" class="icon" title="Add a house" aria-label="Add a house">+</button>
+    </div>
+
+    <div class="railHead"><span>Layouts</span></div>
+    <div id="layoutList" class="scanList"></div>
+
+    <div id="droneCard" class="droneCard">
+      <span class="dot"></span>
+      <span class="liveText"><b id="droneState">Drone at its dock</b><small id="droneMore"></small></span>
+    </div>
+  </aside>
+
+  <main class="stage">
+    <header class="topbar simTop">
+      <div class="title">
+        <h1 id="layoutTitle">&nbsp;</h1>
+        <span id="layoutMore" class="dim"></span>
+      </div>
+
+      <div class="seg" id="modes">
+        <button data-mode="furniture" class="on">Furniture</button>
+        <button data-mode="dock">Dock</button>
+      </div>
+
+      <div class="actions">
+        <button id="open3d" class="ghost" title="The house in the simulator, in 3D: fly the drone round by hand. What you move here moves there.">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 20 7.5v9L12 21l-8-4.5v-9Z M4 7.5 12 12l8-4.5M12 12v9" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>
+          View in 3D
+        </button>
+        <button id="undo" class="ghost" disabled>Undo</button>
+        <button id="saveLayout" class="primary" disabled>Save layout</button>
+      </div>
+    </header>
+
+    <!-- Furniture tools -->
+    <div class="toolbar" id="furnitureTools">
+      <select id="addPick" aria-label="Furniture to add"></select>
+      <button id="addGo">Add</button>
+      <span class="sep"></span>
+      <span id="pickedName" class="dim">Click a piece of furniture to pick it</span>
+      <span class="grow"></span>
+      <button id="turnLeft" disabled title="Turn left (R)">⟲</button>
+      <button id="turnRight" disabled title="Turn right (Shift+R)">⟳</button>
+      <button id="remove" disabled title="Take it out (Delete)">Remove</button>
+    </div>
+
+    <!-- Dock tools -->
+    <div class="toolbar hidden" id="dockTools">
+      <span class="dim">Click where the dock goes, drag to turn it the way the drone should face.</span>
+      <span class="grow"></span>
+      <button id="dockReset" class="ghost" disabled>Put it back</button>
+      <button id="dockSave" class="primary" disabled>Save dock</button>
+    </div>
+
+    <div class="view">
+      <canvas id="plan"></canvas>
+      <div id="planNote" class="hint floating bottomLeft">Drag a piece to move it · drag the floor to move around · scroll to zoom</div>
+      <div id="toast" class="toast hidden"></div>
+    </div>
+  </main>
+</div>
+
+<!-- Save a layout -->
+<dialog id="saveDialog" class="dialog small">
+  <form method="dialog">
+    <h2>Save layout</h2>
+    <p class="dim" id="saveWhat"></p>
+    <label class="field"><span>Name</span><input id="layoutName" maxlength="40" placeholder="e.g. Sofa by the window" required></label>
+    <label class="check"><input type="checkbox" id="useNow" checked> Scans fly in this layout from now on</label>
+    <div class="buttons">
+      <button value="cancel" class="ghost" formnovalidate>Cancel</button>
+      <button value="go" class="primary">Save</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- Add a house -->
+<dialog id="houseDialog" class="dialog small">
+  <form method="dialog">
+    <h2>Add a house</h2>
+    <p class="dim">A house the drone has never seen. Preparing it takes a few minutes.</p>
+    <label class="field"><span>House</span><select id="scenePick"></select></label>
+    <label class="field"><span>Name</span><input id="houseName" maxlength="30" placeholder="e.g. House 5"></label>
+    <div id="houseError" class="error hidden"></div>
+    <div class="buttons">
+      <button value="cancel" class="ghost" formnovalidate>Cancel</button>
+      <button id="houseGo" value="go" class="primary">Add</button>
+    </div>
+  </form>
+</dialog>
+
+<script type="module" src="js/sim.js"></script>
+</body>
+</html>

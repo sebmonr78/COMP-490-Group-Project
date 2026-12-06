@@ -57,6 +57,7 @@ import argparse
 import collections
 import contextlib
 import faulthandler
+import json
 import math
 import os
 import signal
@@ -352,6 +353,15 @@ class DroneApp(Examiner):
         # People walking past, boxes put down and taken away (tests only:
         # scripts' "person", "box" and "remove" steps).
         self.movers = Movers(self.world.simulator, self.floor_height)
+        # The House lab's editor, live (delta/furniture.py): only when the lab
+        # opened this window (web/serve.py sets DELTA_LAB_LIVE).
+        self.lab_live = os.environ.get("DELTA_LAB_LIVE")
+        self.furniture = None
+        self._lab_seen = None
+        self._lab_next = 0.0
+        self._lab_said = None
+        self._furniture_out = None
+        self._lab_rebuild_at = None
         self.recorder = Recorder(args.record, self.rig, self.lidar) if args.record else None
         self._make_truth_layer()
 
@@ -754,6 +764,94 @@ class DroneApp(Examiner):
     def note(self, text):
         self.transcript.append(("system", text))
 
+    def _follow_lab(self):
+        """Put the furniture where the House lab's editor has it now: read
+        its file (a few times a second, only when it changed), move this
+        house's pieces, and hand the list to the camera process for its copy."""
+        if not self.lab_live:
+            return
+        # The ground the drone may roll on, made again once the editor has
+        # been still a moment (not on every step of a drag: ~1 s each).
+        if self._lab_rebuild_at is not None and self.clock >= self._lab_rebuild_at:
+            self._lab_rebuild_at = None
+            self._rebuild_floor()
+        if self.clock < self._lab_next:
+            return
+        self._lab_next = self.clock + 0.1
+
+        try:
+            stamp = os.stat(self.lab_live).st_mtime_ns
+        except OSError:
+            return
+        if stamp == self._lab_seen:
+            return
+        self._lab_seen = stamp
+
+        try:
+            edit = json.loads(Path(self.lab_live).read_text())
+        except (OSError, ValueError):
+            return
+
+        # Only the house and version this window loaded: the editor may be
+        # looking at another one meanwhile.
+        if edit.get("scene") != self.world.scene_id or edit.get("base", "") != os.environ.get("HSSD_VERSION", ""):
+            return
+
+        if self.furniture is None:
+            from delta.furniture import Furniture, floor_of
+            from delta.sim import resolve_dataset_paths
+
+            _, _, scene_file, _ = resolve_dataset_paths(self.world.config)
+            self._lab_floor = floor_of(self.world.scene_id, self.floor_height)
+            self.furniture = Furniture(self.world.simulator, scene_file, self._lab_floor)
+
+        self.furniture.apply(edit["objects"])
+        self._furniture_out = (self._lab_floor, edit["objects"])
+        self._lab_rebuild_at = self.clock + 0.8
+
+        c = edit.get("changes") or {}
+        said = (c.get("removed", 0), c.get("moved", 0), c.get("added", 0))
+        if said != self._lab_said:
+            self._lab_said = said
+            self.note(f"House lab: {said[0]} taken out, {said[1]} moved or turned, {said[2]} put in")
+
+    def _rebuild_floor(self):
+        """The navmesh with the furniture where the editor put it: the drone
+        rolls where the kitchen island was, and stops at where it is now. The
+        true layout on the map panel is drawn again from it."""
+        from habitat.utils.visualizations import maps
+
+        from delta.drone import find_spot_near
+        from delta.sim import navmesh_settings_for
+        from delta.window.colours import TRUTH_EDGE, TRUTH_FLOOR
+
+        started = time.perf_counter()
+        if not self.furniture.floor_map(navmesh_settings_for(self.world.config["drone"])):
+            self.note("House lab: Habitat could not make the floor map again")
+            return
+
+        self.world.__dict__.pop("_floor_island", None)       # its islands are new
+        drone = self.world.drone
+        if not drone.flying and not self.world.pathfinder.is_navigable(drone.floor_position):
+            # A piece was put down where the drone stood: out from under it.
+            drone.place_at(find_spot_near(self.world.pathfinder, drone.floor_position))
+
+        topdown = maps.get_topdown_map(self.world.pathfinder, self.floor_height, map_resolution=1024,
+                                       draw_border=True)
+        layer = np.zeros(topdown.shape + (3,), np.uint8)
+        layer[topdown == maps.MAP_VALID_POINT] = TRUTH_FLOOR
+        layer[topdown == maps.MAP_BORDER_INDICATOR] = TRUTH_EDGE
+        self.truth_layer = layer
+        lower, upper = self.world.pathfinder.get_bounds()
+        self._truth_bounds = (lower, upper, topdown.shape[1], topdown.shape[0])
+        self._truth_warped = (None, None)
+        self.note(f"House lab: floor map made again ({time.perf_counter() - started:.1f} s)")
+
+    def _take_furniture(self):
+        """The editor's latest list for the camera process, once."""
+        out, self._furniture_out = self._furniture_out, None
+        return out
+
     # -----------------------------------------------------------------
     # Moving the wearer
     # -----------------------------------------------------------------
@@ -780,6 +878,7 @@ class DroneApp(Examiner):
 
         self.world.settle(dt)
         self.movers.step(dt)
+        self._follow_lab()
 
         walk = (keys[pygame.K_UP] - keys[pygame.K_DOWN]) * WALK_SPEED * fast * dt
         turn = (keys[pygame.K_LEFT] - keys[pygame.K_RIGHT]) * TURN_SPEED * fast * dt
@@ -1052,7 +1151,7 @@ class DroneApp(Examiner):
             if due and cameras.busy is None:
                 self._send_frame(draw=False)
                 cameras.request(self.frame_id - 1, *self.world.rig_pose(), lidar=getattr(self, "_lidar_pose", None),
-                                movers=self.movers.poses())
+                                movers=self.movers.poses(), furniture=self._take_furniture())
                 self.next_frame = self.clock + 1.0 / self.frame_rate
             return
 

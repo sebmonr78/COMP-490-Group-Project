@@ -1,0 +1,234 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DELTA Home</title>
+<link rel="stylesheet" href="home.css">
+</head>
+<body>
+
+<div class="app">
+  <!-- The rail: which home, a new scan, the scans made so far. -->
+  <aside class="rail">
+    <div class="brand">
+      <svg viewBox="0 0 24 24" class="logo" aria-hidden="true"><path d="M12 2 22 20H2Z" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round"/><circle cx="12" cy="14" r="2.2" fill="currentColor"/></svg>
+      <span>DELTA <b>Home</b></span>
+    </div>
+
+    <select id="homePick" class="homePick" aria-label="Home"></select>
+
+    <button id="newScan" class="primary wide">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>
+      New scan
+    </button>
+
+    <button id="liveCard" class="liveCard hidden">
+      <span class="pulse"></span>
+      <span class="liveText"><b id="liveCardName">Scanning</b><small id="liveCardStep">Starting…</small></span>
+      <span class="watch">Watch</span>
+    </button>
+
+    <div class="railHead">
+      <span>Scans</span>
+      <button id="compareOpen" class="ghost small" title="See what changed between two scans">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 4v16M16 4v16M4 8h4M16 16h4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+        Compare
+      </button>
+    </div>
+    <div id="scanList" class="scanList"></div>
+
+    <div class="railFoot"><a href="sim.html" target="delta-simulator">Open the Simulator</a></div>
+  </aside>
+
+  <main class="stage">
+    <header class="topbar">
+      <div class="title">
+        <h1 id="scanTitle">&nbsp;</h1>
+        <span id="scanWhen" class="dim"></span>
+      </div>
+
+      <div class="search">
+        <svg viewBox="0 0 24 24" class="glass" aria-hidden="true"><circle cx="11" cy="11" r="6.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="m16 16 4.5 4.5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+        <input id="search" type="search" placeholder="Find an object or a room" autocomplete="off">
+        <div id="results" class="results hidden"></div>
+      </div>
+
+      <div class="seg" id="views">
+        <button data-form="splat">3D</button>
+        <button data-form="grey">Model</button>
+        <button data-form="photo">Photo</button>
+        <button data-form="plan">Floor plan</button>
+      </div>
+    </header>
+
+    <div class="view" id="view">
+      <canvas id="scene"></canvas>
+      <canvas id="sheet" class="hidden"></canvas>
+
+      <div id="loading" class="loading hidden"><span class="spinner"></span><span id="loadingText">Loading…</span></div>
+
+      <div id="empty" class="empty hidden">
+        <h2>No scans of this home yet</h2>
+        <p>Start a scan and the drone will fly through the home and map it.</p>
+        <button class="primary" id="emptyScan">New scan</button>
+      </div>
+
+      <!-- A room scan shows only that room, unless asked for the whole home. -->
+      <div id="areaChip" class="chip floating bottomCenter hidden">
+        <span id="areaText"></span>
+        <button id="areaToggle" class="link">Show whole home</button>
+      </div>
+
+      <!-- Comparing two scans. -->
+      <div id="compareBar" class="compareBar floating topCenter hidden">
+        <div class="seg small" id="beforeAfter">
+          <button data-show="base">Before <span id="baseWhen"></span></button>
+          <button data-show="other">After <span id="otherWhen"></span></button>
+        </div>
+        <div class="legend">
+          <span><i class="sw new"></i>New <b id="sumNew"></b></span>
+          <span><i class="sw gone"></i>Removed <b id="sumGone"></b></span>
+          <span><i class="sw height"></i>Height changed <b id="sumHeight"></b></span>
+        </div>
+        <button id="compareClose" class="icon" title="Stop comparing" aria-label="Stop comparing">&times;</button>
+      </div>
+
+      <div id="changeList" class="panel floating left hidden"></div>
+
+      <!-- What was picked: an object, a room, a change. -->
+      <div id="card" class="panel floating right hidden">
+        <button id="cardClose" class="icon" aria-label="Close">&times;</button>
+        <div id="cardBody"></div>
+      </div>
+
+      <div class="zoom floating bottomRight">
+        <button id="zoomIn" class="icon" title="Zoom in" aria-label="Zoom in">+</button>
+        <button id="zoomOut" class="icon" title="Zoom out" aria-label="Zoom out">&minus;</button>
+        <button id="zoomFit" class="icon" title="Whole view" aria-label="Whole view">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+        </button>
+      </div>
+
+      <div id="hint" class="hint floating bottomLeft"></div>
+    </div>
+
+    <!-- Watching a scan as it happens. -->
+    <section id="livePage" class="livePage hidden">
+      <div class="liveTop">
+        <div>
+          <div class="liveTag"><span class="pulse"></span><span id="liveTag">LIVE</span></div>
+          <h1 id="liveName">Scanning</h1>
+          <span id="liveWhat" class="dim"></span>
+        </div>
+        <div class="liveActions">
+          <span id="liveClock" class="clock">0:00</span>
+          <button id="liveHide" class="ghost">Back to my scans</button>
+          <button id="liveCancel" class="danger" title="Stop now and keep nothing">Cancel</button>
+          <button id="liveStop" class="primary" title="Stop scanning, fly home, and make the map from what it saw">Finish now</button>
+        </div>
+      </div>
+
+      <div class="liveBody">
+        <div class="camera">
+          <canvas id="liveCam"></canvas>
+          <div id="camNote" class="camNote"></div>
+          <div class="camLabel">Drone camera</div>
+          <canvas id="radar" class="radar" width="300" height="300" title="What the drone's laser sees around it"></canvas>
+        </div>
+
+        <ol id="steps" class="steps">
+          <li data-stage="prepare"><b>Getting ready</b><small>Planning the route</small></li>
+          <li data-stage="fly"><b>Flying &amp; scanning</b><small>The drone looks at every room</small></li>
+          <li data-stage="build"><b>Building the 3D map</b><small>Turning the pictures into 3D</small></li>
+          <li data-stage="objects"><b>Finding objects</b><small>Furniture, doors and more</small></li>
+          <li data-stage="maps"><b>Making the maps</b><small>Photo from above and floor plan</small></li>
+          <li data-stage="done"><b>Ready</b><small>Open it to look around</small></li>
+        </ol>
+      </div>
+    </section>
+  </main>
+</div>
+
+<!-- New scan -->
+<dialog id="newDialog" class="dialog">
+  <form method="dialog" id="newForm">
+    <h2>New scan</h2>
+    <p class="dim" id="newIntro">The drone takes off from its dock, scans and comes back by itself.</p>
+
+    <label class="field">
+      <span>Name</span>
+      <input id="newName" maxlength="60" placeholder="e.g. After moving the sofa" required>
+    </label>
+
+    <div class="field">
+      <span>What to scan</span>
+      <div class="choices">
+        <label class="choice">
+          <input type="radio" name="scope" value="house" checked>
+          <span><b>Whole home</b><small>About 40 minutes</small></span>
+        </label>
+        <label class="choice" id="roomChoice">
+          <input type="radio" name="scope" value="room">
+          <span><b>One room</b><small id="roomWhy">About 15 minutes</small></span>
+        </label>
+      </div>
+    </div>
+
+    <label class="field hidden" id="roomField">
+      <span>Room</span>
+      <select id="newRoom"></select>
+    </label>
+
+    <div id="newError" class="error hidden"></div>
+
+    <div class="buttons">
+      <button value="cancel" class="ghost" formnovalidate>Cancel</button>
+      <button id="newGo" value="go" class="primary">Start scan</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- Compare two scans -->
+<dialog id="compareDialog" class="dialog">
+  <form method="dialog">
+    <h2>Compare scans</h2>
+    <p class="dim">See what is new, what was removed and what changed height.</p>
+
+    <label class="field"><span>Before</span><select id="cmpBase"></select></label>
+    <label class="field"><span>After</span><select id="cmpOther"></select></label>
+
+    <div class="field">
+      <span>Show changes</span>
+      <div class="seg wide" id="cmpLeast">
+        <button type="button" data-least="0.5">Big only</button>
+        <button type="button" data-least="0.3" class="on">Normal</button>
+        <button type="button" data-least="0.1">Small too</button>
+      </div>
+    </div>
+
+    <div id="cmpError" class="error hidden"></div>
+
+    <div class="buttons">
+      <button value="cancel" class="ghost" formnovalidate>Cancel</button>
+      <button id="cmpGo" value="go" class="primary">Compare</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- Rename a scan -->
+<dialog id="renameDialog" class="dialog small">
+  <form method="dialog">
+    <h2>Edit scan</h2>
+    <label class="field"><span>Name</span><input id="renameName" maxlength="60" required></label>
+    <div class="buttons">
+      <button value="hide" class="danger" formnovalidate style="margin-right:auto">Remove scan</button>
+      <button value="cancel" class="ghost" formnovalidate>Cancel</button>
+      <button value="go" class="primary">Save</button>
+    </div>
+  </form>
+</dialog>
+
+<script type="module" src="js/home.js"></script>
+</body>
+</html>

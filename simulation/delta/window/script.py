@@ -3,6 +3,8 @@
 
 import json
 import math
+import os
+import time
 from pathlib import Path
 
 from delta.drone import TILT_SPEED, TURN_SPEED, WALK_SPEED
@@ -67,14 +69,58 @@ class Script:
         self._arrived = False
         self._turn_speed = TURN_SPEED
         self.label = None
+        self._home = None          # where it started: the dock
+        self._ending = False
+        self._looked = 0.0
 
     def heard(self, kind, text):
         if "arrived" in text.lower() or "can't find" in text.lower():
             self._arrived = True
 
+    def asked(self):
+        """The app's "Finish now" or "Cancel" (DELTA Home, through tools/lab_jobs.py):
+        the word in the file DELTA_FINISH names, looked at twice a second."""
+        path = os.environ.get("DELTA_FINISH")
+
+        if not path or self._ending or time.monotonic() - self._looked < 0.5:
+            return None
+
+        self._looked = time.monotonic()
+        return Path(path).read_text().strip() if Path(path).exists() else None
+
+    def end(self, how):
+        """Finish: land, drive back to where it started (its dock), and quit --
+        what it scanned so far becomes the map. Cancel: quit where it is."""
+        app = self.app
+        self._ending = True
+        self.walk = self.turn = 0.0
+        app.autopilot = app.exploring = False
+        app.roam = None
+        app.command("stop", "Asked to finish." if how == "finish" else "Cancelled.")
+        print(f"[script] asked to {how}", flush=True)
+
+        if how == "cancel":
+            app.running = False
+            return
+
+        self.steps = self.steps[:self._index + 1] + [
+            {"label": "finish: home to the dock"}, {"land": True},
+            {"goto": list(self._home)}, {"wait": 3}, {"quit": True}]
+        self._done = True
+
     def step(self, dt):
         app = self.app
         self._elapsed += dt
+
+        if self._home is None:
+            here = app.world.drone.floor_position
+            self._home = (float(here.x), float(here.z))
+
+        how = self.asked()
+        if how in ("finish", "cancel"):
+            self.end(how)
+            if how == "cancel":
+                return
 
         if not self._done:
             self._continue(dt)

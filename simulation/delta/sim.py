@@ -77,14 +77,18 @@ def apply_scene(config, scene=None):
     branch, for testing that what works here is not one house's luck.
     """
     scene = scene or os.environ.get("HSSD_SCENE")
+    # A saved version of the house (the House lab's editor: furniture taken
+    # out, put in, moved): its own scene file and navmesh, same walls.
+    version = os.environ.get("HSSD_VERSION", "")
+    named = f"{scene}__{version}" if version else scene
 
     if scene:
         dataset = config["dataset"]
         dataset["scene_id"] = scene
-        dataset["scene_file"] = f"scenes-uncluttered/{scene}.scene_instance.json"
+        dataset["scene_file"] = f"scenes-uncluttered/{named}.scene_instance.json"
         dataset["semantic_file"] = f"semantics/scenes/{scene}.semantic_config.json"
         dataset["stage_file"] = f"stages/{scene}.glb"
-        dataset["drone_navmesh_file"] = f"generated_navmeshes/{scene}_drone.navmesh"
+        dataset["drone_navmesh_file"] = f"generated_navmeshes/{named}_drone.navmesh"
 
     return config
 
@@ -761,6 +765,7 @@ class World:
         )
 
         load_or_generate_navmesh(self.simulator, navmesh_file, self.config["drone"])
+        self.navmesh_file = navmesh_file
 
         self.pathfinder = self.simulator.pathfinder
 
@@ -774,8 +779,9 @@ class World:
         self.viewer_node = self.simulator.agents[SPECTATOR].scene_node
         self.blocked = False
 
+        # The way the dock faces (set in the Simulator window; 0 if never set).
         self.heading = 0.0
-        self.face(0.0)
+        self.face(self.dock_heading())
 
     # -----------------------------------------------------------------
     # Where it is
@@ -858,14 +864,38 @@ class World:
         )
 
     def start_position(self, seed=7):
-        """The same starting spot every run, so a saved map lines up."""
+        """The same starting spot every run, so a saved map lines up -- the
+        dock. Found once on the house's own navmesh and kept beside it
+        (SCENE_dock.json), so a version of the house with its furniture
+        moved (a different navmesh) still starts the drone on the same dock."""
+        dock = Path(self.navmesh_file).parent / f"{self.scene_id}_dock.json"
+
+        if dock.is_file():
+            return mn.Vector3(*json.loads(dock.read_text())["position"])
+
+        if os.environ.get("HSSD_VERSION"):
+            raise RuntimeError(f"No dock saved for {self.scene_id}: fly the original house once first "
+                               f"(it saves {dock.name})")
+
         self.pathfinder.seed(seed)
         point = self.random_floor_point()
 
         if np.isnan(np.array(point)).any():
             raise RuntimeError("Habitat could not find a navigable starting point")
 
+        dock.write_text(json.dumps({"position": [float(v) for v in point], "seed": seed}))
+
         return point
+
+    def dock_heading(self):
+        """Radians, the way the drone faces on its dock (SCENE_dock.json's
+        "heading", written when the dock is placed in the Simulator window)."""
+        dock = Path(self.navmesh_file).parent / f"{self.scene_id}_dock.json"
+
+        try:
+            return float(json.loads(dock.read_text()).get("heading", 0.0))
+        except (OSError, ValueError):
+            return 0.0
 
     @property
     def altitude(self):

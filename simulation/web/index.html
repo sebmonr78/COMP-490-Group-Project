@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>DELTA — the house, nine ways</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<header>
+  <h1>DELTA map viewer</h1>
+  <a class="link" href="lab.html" style="margin-left:auto;color:var(--live);text-decoration:none;font-size:13px">House lab →</a>
+</header>
+
+<nav>
+  <div class="group" id="houseRow">
+    <span class="label">House</span>
+  </div>
+  <div class="group">
+    <span class="label">Map</span>
+    <select id="mapPick" style="padding:5px 8px;border:1px solid var(--edge);border-radius:6px;background:#1d212a;color:var(--ink);font:inherit;font-size:13px"></select>
+    <button id="scansButton" title="compare two scans of this house: what is new, what was removed">Previous scans</button>
+    <button id="rest" class="hidden" title="a room remap: show the rest of the house too (the older map it was laid into, not flown this time)">Rest of house: hidden</button>
+  </div>
+  <div class="group">
+    <span class="label">3D</span>
+    <button data-form="splat" class="on">Scan</button>
+    <button data-form="grey">Grey</button>
+  </div>
+  <div class="group">
+    <span class="label">Flat</span>
+    <button data-form="photo">Photo</button>
+    <button data-form="plan">Floor plan</button>
+    <button data-form="occupancy">Occupancy</button>
+    <button data-form="height">Height</button>
+    <button data-form="semantic">Semantic</button>
+  </div>
+  <div class="group" id="walkRow">
+    <span class="label">View</span>
+    <button id="walk">Walk</button>
+    <button id="ceiling">Ceiling: off</button>
+    <button id="eyes">What it saw</button>
+  </div>
+  <div class="group">
+    <span class="label">Tools</span>
+    <button id="objects">Objects</button>
+    <button id="ruler">Ruler</button>
+  </div>
+  <div class="group">
+    <button id="closer">+</button>
+    <button id="further">&minus;</button>
+    <button id="reset">Reset</button>
+  </div>
+</nav>
+
+<main>
+  <canvas id="scene"></canvas>
+  <canvas id="sheet" class="hidden"></canvas>
+  <div id="note"></div>
+
+  <aside id="side">
+    <!-- Two scans of this house: a base, and one to compare with it. -->
+    <section id="scans" class="hidden">
+      <h2>Previous scans</h2>
+      <div class="pick"><span class="dim">Base (before)</span><select id="scanBase"></select></div>
+      <div class="pick"><span class="dim">Compare with</span><select id="scanOther"></select></div>
+      <div class="pick"><span class="dim">Ignore under</span>
+        <select id="scanLeast">
+          <option value="0.1">10 cm</option>
+          <option value="0.2">20 cm</option>
+          <option value="0.3" selected>30 cm</option>
+          <option value="0.5">50 cm</option>
+        </select>
+      </div>
+      <div class="dim tiny">Two scans never match to the centimetre; changes smaller than this are the scans' own noise.</div>
+      <div class="pick"><button id="scanGo">Compare</button><button id="scanStop" class="hidden">Stop comparing</button></div>
+      <div id="scanOut" class="hidden">
+        <div class="pick"><span class="dim">Showing</span>
+          <button id="showOther" class="on">Newer</button><button id="showBase">Base</button></div>
+        <div class="key"><span class="sw new"></span>new <span class="sw gone"></span>removed
+          <span class="sw height"></span>changed height</div>
+        <div id="scanFacts"></div>
+      </div>
+    </section>
+    <section id="houseFacts"></section>
+    <section id="rulerOut" class="hidden"></section>
+    <section id="roomList"></section>
+    <section id="thingList"></section>
+  </aside>
+
+  <figure id="seen" class="hidden">
+    <button id="seenShut" title="close">&times;</button>
+    <img id="seenPic" alt="the picture the camera took here">
+    <figcaption id="seenNote"></figcaption>
+  </figure>
+</main>
+
+<footer id="facts"></footer>
+
+<script type="module" src="js/app.js"></script>
+</body>
+</html>

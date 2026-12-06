@@ -1,0 +1,395 @@
+"""Serve the viewer and the House lab. Nothing but the standard library.
+
+    python web/serve.py            then open http://localhost:8777
+                                   (the lab: http://localhost:8777/lab.html)
+
+The viewer is plain files: open it with any static server, or put the folder
+on any web host. It does not need this script.
+
+The House lab does: its buttons ask this script to run things on this
+computer (tools/lab_jobs.py, tools/house_lab.py, run_drone.sh):
+
+    GET  /api/state     the houses, their versions and maps, and what is running
+    POST /api/save      {house, edit}                 a new version of a house
+    POST /api/compare   {house, a, b, least}          compare two maps (differences under least m not shown)
+    POST /api/remap     {house, version, scope, base, room}   fly and map again
+    POST /api/open      {house, version}              the simulator window (drone at its dock),
+                                                      its furniture following the editor live
+    POST /api/live      {scene, base, objects, ...}   what the editor holds now (for that window)
+    POST /api/stop      {}                            stop what the lab started
+    POST /api/rename    {house, map, name}            the name the user gave a scan
+    POST /api/hide      {house, map}                  a scan off the list (its files kept)
+    POST /api/finish    {how: finish | cancel}        the running scan: come home and map what
+                                                      it saw, or stop and keep nothing
+    POST /api/current   {house, version}              the layout the next scan flies in
+    POST /api/dock      {house, xy, heading}          where the drone starts (plan metres, radians)
+    POST /api/addhouse  {scene, name}                 a house from HSSD into the Simulator
+    GET  /api/catalogue the HSSD houses not added yet
+    GET  /api/live      the running scan's newest camera picture: which one, and its lidar ring
+    GET  /api/live.png  that picture
+
+The app (home.html, what / opens) uses these: its scans, a new scan watched
+live, find an object, compare two scans.
+
+One simulator at a time: a remap or the window is refused while another
+runs -- the lab's own, or a DELTA run started anywhere else on this computer.
+"""
+
+import argparse
+import http.server
+import json
+import os
+import signal
+import socketserver
+import struct
+import subprocess
+import tempfile
+import time
+import zipfile
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+SIM = HERE.parent
+TOOLS = SIM / "tools"
+PY = Path.home() / "miniconda3/envs/habitat/bin/python"
+DATA = HERE / "data"
+SPEED = Path.home() / "delta-speedtest"
+BUSY = "run_drone|delta.window|scan_house|lab_scan|splat_train|render_views"
+
+running = {"process": None, "what": None, "job": None, "since": None}
+
+
+def others_running():
+    """A DELTA run this lab did not start (the user's own, or a test)."""
+    found = subprocess.run(["pgrep", "-af", BUSY], capture_output=True, text=True).stdout.splitlines()
+    mine = running["process"].pid if running["process"] and running["process"].poll() is None else None
+    return [line for line in found if "pgrep" not in line and (mine is None or not line.startswith(f"{mine} "))]
+
+
+def state():
+    process = running["process"]
+    alive = process is not None and process.poll() is None
+    job = None
+
+    if running["job"] and (DATA / "jobs" / f"{running['job']}.json").exists():
+        job = json.loads((DATA / "jobs" / f"{running['job']}.json").read_text())
+
+    houses = json.loads((DATA / "houses.json").read_text())
+
+    return {"houses": houses,
+            "docks": {h["id"]: dock_of(h["scene"]) for h in houses["houses"]},
+            "running": {"what": running["what"], "alive": alive, "since": running["since"], "job": job},
+            "elsewhere": [] if alive else others_running()[:3]}
+
+
+# ---------------------------------------------------------------------------
+# The dock: where the drone starts, and the way it faces (SCENE_dock.json,
+# beside the house's navmesh; delta/sim.py reads it). Plan metres: x, -z.
+
+DOCKS = Path.home() / "habitat-data/versioned_data/hssd-hab/generated_navmeshes"
+SCENES = Path.home() / "habitat-data/versioned_data/hssd-hab/scenes-uncluttered"
+
+
+def dock_of(scene):
+    path = DOCKS / f"{scene}_dock.json"
+    if not path.exists():
+        return None
+    dock = json.loads(path.read_text())
+    x, _, z = dock["position"]
+    return {"xy": [x, -z], "heading": dock.get("heading", 0.0), "placed": dock.get("placed")}
+
+
+def place_dock(scene, xy, heading):
+    path = DOCKS / f"{scene}_dock.json"
+    dock = json.loads(path.read_text()) if path.exists() else {}
+    floor = dock.get("position", [0, None, 0])[1]
+    if floor is None:
+        floor = json.loads((DATA / "lab" / scene / "plan.json").read_text()).get("floor", 0.0)
+    dock.update(position=[float(xy[0]), float(floor), -float(xy[1])], heading=float(heading),
+                placed=time.strftime("%Y-%m-%dT%H:%M:%S"))
+    part = path.with_suffix(".part")
+    part.write_text(json.dumps(dock))
+    os.replace(part, path)
+    return dock_of(scene)
+
+
+def catalogue():
+    """HSSD houses not yet in the Simulator, for "Add a house"."""
+    have = {h["scene"] for h in json.loads((DATA / "houses.json").read_text())["houses"]}
+    names = sorted(p.name.split(".")[0] for p in SCENES.glob("*.scene_instance.json") if "__" not in p.name)
+    return {"scenes": [n for n in names if n not in have]}
+
+
+def job_file():
+    return DATA / "jobs" / f"{running['job']}.json" if running["job"] else None
+
+
+def finish(how):
+    """DELTA Home's Finish now / Cancel for the running scan. While the drone
+    flies, a word in the flight's DELTA_FINISH file (it lands and comes home
+    for "finish", stops for "cancel", and the user's own maps are put back
+    either way, as run_keep.sh does). Before it flies, or while the map is
+    being made, Cancel stops everything at once."""
+    process = running["process"]
+    path = job_file()
+    if process is None or process.poll() is not None or path is None or not path.exists():
+        raise RuntimeError("no scan is running")
+    job = json.loads(path.read_text())
+    step = job.get("step")
+
+    if step == "fly" and job.get("finish"):
+        Path(job["finish"]).write_text(how)
+        return {"asked": how}
+
+    if how == "finish":
+        return {"asked": "nothing to finish: the drone is not flying"}
+
+    os.killpg(process.pid, signal.SIGTERM)
+    job.update(state="cancelled", message="Cancelled. Nothing was saved.")
+    path.write_text(json.dumps(job))
+    return {"asked": "cancel"}
+
+
+def live_dir():
+    """The running scan's flight recording: where its camera pictures land."""
+    if not running["job"]:
+        return None
+    path = DATA / "jobs" / f"{running['job']}.json"
+    run = json.loads(path.read_text()).get("run") if path.exists() else None
+    return SPEED / run / "record" / "frames" if run else None
+
+
+def newest_frame():
+    """The newest picture the flight wrote that is surely whole (the one
+    before the newest: the newest may still be being written)."""
+    folder = live_dir()
+    if folder is None or not folder.exists():
+        return None, 0
+    names = sorted(name for name in os.listdir(folder) if name.endswith(".npz"))
+    if not names:
+        return None, 0
+    return folder / names[-2 if len(names) > 1 else -1], len(names)
+
+
+def npz_part(file, key):
+    """One array's raw bytes out of an .npz, with no numpy (the server runs on
+    the system python): the .npy header is skipped by hand."""
+    with zipfile.ZipFile(file) as bundle:
+        data = bundle.read(f"{key}.npy")
+    if data[6] == 1:
+        start = 10 + struct.unpack("<H", data[8:10])[0]
+    else:
+        start = 12 + struct.unpack("<I", data[8:12])[0]
+    return data[start:]
+
+
+def live_frame(key):
+    file, _ = newest_frame()
+    if file is None:
+        return None
+    try:
+        return npz_part(file, key)
+    except Exception:  # half written after all: the page asks again
+        return None
+
+
+def live_facts():
+    """What the drone sees now: which picture, and its lidar ring (360 ranges,
+    one a degree), for the app's live view."""
+    file, count = newest_frame()
+    if file is None:
+        return {"frame": None}
+    try:
+        ranges = struct.unpack("<360f", npz_part(file, "lidar")[:1440])
+    except Exception:
+        return {"frame": None}
+    return {"frame": file.stem, "count": count, "lidar": [round(r, 2) if r == r else 0 for r in ranges],
+            "age": round(time.time() - file.stat().st_mtime, 1)}
+
+
+def start(what, command, env=None, job=None):
+    if running["process"] is not None and running["process"].poll() is None:
+        raise RuntimeError(f"the lab is already running: {running['what']}")
+    if others_running():
+        raise RuntimeError("a DELTA run is already going on this computer -- wait for it to end")
+
+    running.update(what=what, job=job, since=time.time(),
+                   process=subprocess.Popen([str(c) for c in command], cwd=str(SIM), env={**os.environ, **(env or {})},
+                                            stdout=open(DATA / "jobs" / "last.log", "w"), stderr=subprocess.STDOUT,
+                                            start_new_session=True))
+
+
+def quick(command):
+    got = subprocess.run([str(c) for c in command], cwd=str(SIM), capture_output=True, text=True)
+
+    if got.returncode != 0:
+        raise RuntimeError((got.stderr or got.stdout).strip().splitlines()[-1] if (got.stderr or got.stdout) else "failed")
+
+    return json.loads(got.stdout.strip().splitlines()[-1])
+
+
+def act(path, ask):
+    if path == "/api/save":
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as handle:
+            json.dump(ask["edit"], handle)
+        return quick([PY, TOOLS / "lab_jobs.py", "save", "--house", ask["house"], "--edit", handle.name])
+
+    if path == "/api/compare":
+        return quick([PY, TOOLS / "lab_jobs.py", "compare", "--house", ask["house"], "--a", ask["a"], "--b", ask["b"],
+                      "--least", str(float(ask.get("least", 0.3)))])
+
+    if path == "/api/finish":
+        return finish("cancel" if ask.get("how") == "cancel" else "finish")
+
+    if path == "/api/current":
+        return quick([PY, TOOLS / "lab_jobs.py", "current", "--house", ask["house"], "--version", ask.get("version", "")])
+
+    if path == "/api/hide":
+        return quick([PY, TOOLS / "lab_jobs.py", "hide", "--house", ask["house"], "--a", ask["map"]])
+
+    if path == "/api/dock":
+        if running["process"] is not None and running["process"].poll() is None:
+            raise RuntimeError("the drone is out: place the dock when it is back")
+        house = next(h for h in json.loads((DATA / "houses.json").read_text())["houses"] if h["id"] == ask["house"])
+        return place_dock(house["scene"], ask["xy"], ask.get("heading", 0.0))
+
+    if path == "/api/addhouse":
+        houses = json.loads((DATA / "houses.json").read_text())["houses"]
+        number = max([int(h["id"][1:]) for h in houses if h["id"][1:].isdigit()] + [1]) + 1
+        hid = f"h{number}"
+        job = f"add_{hid}_{time.strftime('%Y%m%d-%H%M%S')}"
+        start(f"adding a house: {ask['scene']}", [PY, TOOLS / "lab_jobs.py", "addhouse", "--house", hid,
+                                                  "--scene", ask["scene"], "--name", ask.get("name") or f"House {number}",
+                                                  "--job", job], job=job)
+        return {"job": job, "house": hid}
+
+    if path == "/api/rename":
+        return quick([PY, TOOLS / "lab_jobs.py", "rename", "--house", ask["house"], "--a", ask["map"],
+                      "--name", ask["name"]])
+
+    if path == "/api/remap":
+        job = f"{ask['house']}_{time.strftime('%Y%m%d-%H%M%S')}"
+        version = ask.get("version")
+        if version is None:
+            # DELTA Home does not ask: the house as the Simulator window has
+            # it now (its layout in use; before that existed, the newest saved).
+            house = next(h for h in json.loads((DATA / "houses.json").read_text())["houses"] if h["id"] == ask["house"])
+            version = house["current"] if "current" in house else (house["versions"][-1]["id"] if house.get("versions") else "")
+        command = [PY, TOOLS / "lab_jobs.py", "remap", "--house", ask["house"], "--version", version,
+                   "--scope", ask["scope"], "--job", job, "--name", ask.get("name", "")]
+        if ask["scope"] == "room":
+            command += ["--base", ask["base"], "--room", ask["room"]]
+        what = f"remapping {ask['house']}: " + ("the whole house" if ask["scope"] == "house" else ask["room"])
+        start(what, command, job=job)
+        return {"job": job}
+
+    if path == "/api/open":
+        house = next(h for h in json.loads((DATA / "houses.json").read_text())["houses"] if h["id"] == ask["house"])
+        conda = Path.home() / "miniconda3"
+        env = {"HSSD_SCENE": house["scene"], "HSSD_VERSION": ask.get("version", ""),
+               "DELTA_LAB_LIVE": str(DATA / "lab" / "live.json"),
+               # run_drone.sh needs conda, which a server not started from a
+               # login shell does not have on its PATH.
+               "PATH": f"{conda / 'condabin'}:{conda / 'bin'}:{os.environ.get('PATH', '')}",
+               "GALLIUM_DRIVER": "d3d12", "MESA_LOADER_DRIVER_OVERRIDE": "d3d12"}
+        # The simulator window itself (--no-brain: fly the drone round from
+        # its dock, nothing mapped, the drone's maps and memory untouched),
+        # its furniture following the editor live (delta/furniture.py).
+        start(f"simulator window: {house['name']} ({ask.get('version') or 'original'})",
+              ["bash", SIM / "run_drone.sh", "--no-brain"], env=env)
+        return {"opened": True}
+
+    if path == "/api/live":
+        # What the editor holds right now, for the live window to show.
+        # Written whole and swapped in, so the window never reads half a file.
+        live = DATA / "lab" / "live.json"
+        part = live.with_suffix(".part")
+        part.write_text(json.dumps(ask))
+        os.replace(part, live)
+        return {"ok": True}
+
+    if path == "/api/stop":
+        process = running["process"]
+        if process is not None and process.poll() is None:
+            os.killpg(process.pid, signal.SIGTERM)
+        return {"stopped": True}
+
+    raise KeyError(path)
+
+
+class Lab(http.server.SimpleHTTPRequestHandler):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, directory=str(HERE), **kwargs)
+
+    def log_message(self, *args):
+        pass
+
+    def end_headers(self):
+        # The data files change as maps are made; never serve a stale one.
+        self.send_header("Cache-Control", "no-store")
+        super().end_headers()
+
+    def answer(self, code, body):
+        data = json.dumps(body).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        if self.path == "/":
+            # The app is the front door; the classic viewer stays at /index.html.
+            self.send_response(302)
+            self.send_header("Location", "/home.html")
+            self.end_headers()
+            return
+        if self.path.startswith("/api/state"):
+            return self.answer(200, state())
+        if self.path.startswith("/api/catalogue"):
+            return self.answer(200, catalogue())
+        if self.path.startswith("/api/live.png"):
+            got = live_frame("left_png")
+            if got is None:
+                self.send_response(404)
+                self.end_headers()
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "image/png")
+            self.send_header("Content-Length", str(len(got)))
+            self.end_headers()
+            self.wfile.write(got)
+            return
+        if self.path.startswith("/api/live"):
+            return self.answer(200, live_facts())
+        return super().do_GET()
+
+    def do_POST(self):
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+            ask = json.loads(self.rfile.read(length) or b"{}")
+            self.answer(200, act(self.path, ask))
+        except KeyError:
+            self.answer(404, {"error": "no such action"})
+        except Exception as error:  # shown on the page
+            self.answer(409, {"error": str(error)})
+
+
+class Threaded(socketserver.ThreadingMixIn, socketserver.TCPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+
+def main(args):
+    (DATA / "jobs").mkdir(parents=True, exist_ok=True)
+
+    with Threaded(("", args.port), Lab) as server:
+        print(f"viewer on http://localhost:{args.port}  (ctrl-c to stop)", flush=True)
+        server.serve_forever()
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--port", type=int, default=8777)
+
+    main(parser.parse_args())

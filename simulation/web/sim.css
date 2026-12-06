@@ -1,0 +1,101 @@
+/* DELTA Simulator: the world side. Same look as DELTA Home, a teal accent so
+   the two windows are never mistaken for each other. */
+
+body.simulator {
+  --accent: #19b39b;
+  --accent-soft: rgba(25, 179, 155, 0.15);
+}
+
+body.simulator button.primary:hover { background: #22c7ad; }
+
+.pickRow { display: flex; gap: 8px; }
+.pickRow .homePick { flex: 1; }
+
+.simTop { grid-template-columns: minmax(180px, 1fr) auto auto; }
+.actions { display: flex; gap: 8px; align-items: center; }
+
+.toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 20px;
+  border-bottom: 1px solid var(--line);
+  min-height: 56px;
+}
+
+.toolbar select {
+  min-width: 0;
+  max-width: 320px;
+  padding: 8px 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 9px;
+  background: var(--card);
+}
+
+.toolbar .grow { flex: 1; }
+.toolbar .sep { width: 1px; height: 24px; background: var(--line-strong); margin: 0 6px; }
+#pickedName { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#pickedName b { color: var(--ink); }
+#addGo.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+
+.view canvas#plan { cursor: grab; }
+.view canvas#plan.placing { cursor: crosshair; }
+
+.layout .thumb { display: flex; align-items: center; justify-content: center; color: var(--dim); font-size: 20px; }
+
+.badge {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 0 7px;
+  border-radius: 5px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 18px;
+}
+
+.scan .use {
+  margin-top: 6px;
+  padding: 3px 9px;
+  font-size: 12px;
+}
+
+.droneCard {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--card);
+}
+
+.droneCard .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--new); flex: none; }
+.droneCard.busy .dot { background: var(--live); animation: pulse 1.6s infinite; }
+.droneCard.sim .dot { background: var(--accent); }
+
+.toast {
+  position: absolute;
+  z-index: 8;
+  left: 50%;
+  top: 16px;
+  transform: translateX(-50%);
+  max-width: 80%;
+  padding: 10px 16px;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  background: var(--panel);
+  backdrop-filter: blur(12px);
+  box-shadow: var(--shadow);
+}
+
+.toast.bad { border-color: rgba(255, 77, 94, 0.6); color: #ff9aa5; }
+
+.check { display: flex; gap: 10px; align-items: center; font-size: 14px; }
+.check input { width: 16px; height: 16px; accent-color: var(--accent); }
+
+@media (max-width: 1180px) {
+  .simTop { grid-template-columns: 1fr auto; }
+  .simTop .actions { grid-column: 1 / -1; justify-content: flex-end; }
+}
