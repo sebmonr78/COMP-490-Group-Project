@@ -50,6 +50,12 @@ def main(run_dir, out_dir, first, last):
         if not first <= f <= last or f not in brain or f not in truth:
             continue
         z = np.load(path)
+        if "imu_pitch" not in z.files or "imu_roll" not in z.files:
+            # Now and then a picture is recorded without the IMU's tilt
+            # beside it (1 of 1425 in one flight): its camera pose can't be
+            # known, so it is left out rather than guessed level.
+            print(f"frame {f}: no IMU tilt recorded, left out", flush=True)
+            continue
         K = z["K"].astype(np.float64)
         (x, y, yaw), alt = brain[f]
         # The left lens: half a baseline left of the lidar; level, then tilted by what the IMU says.
