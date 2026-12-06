@@ -9,19 +9,35 @@
 <body>
 
 <div class="app">
-  <!-- The rail: which home, a new scan, the scans made so far. -->
-  <aside class="rail">
+  <!-- The menu: always there, every page one click away. -->
+  <nav class="menu">
     <div class="brand">
       <svg viewBox="0 0 24 24" class="logo" aria-hidden="true"><path d="M12 2 22 20H2Z" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round"/><circle cx="12" cy="14" r="2.2" fill="currentColor"/></svg>
       <span>DELTA <b>Home</b></span>
     </div>
 
-    <select id="homePick" class="homePick" aria-label="Home"></select>
-
-    <button id="newScan" class="primary wide">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>
-      New scan
-    </button>
+    <div class="navItems">
+      <button class="nav" data-page="dash">
+        <svg viewBox="0 0 24 24"><path d="M4 11 12 4l8 7v9h-5v-6H9v6H4Z" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"/></svg>
+        Dashboard
+      </button>
+      <button class="nav" data-page="envs">
+        <svg viewBox="0 0 24 24"><rect x="4" y="4" width="7" height="7" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.9"/><rect x="13" y="4" width="7" height="7" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.9"/><rect x="4" y="13" width="7" height="7" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.9"/><rect x="13" y="13" width="7" height="7" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.9"/></svg>
+        My environments
+      </button>
+      <button class="nav" data-page="new">
+        <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="1.9"/><path d="M12 8v8M8 12h8" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></svg>
+        New scan
+      </button>
+      <button class="nav" data-page="compare">
+        <svg viewBox="0 0 24 24"><path d="M8 4v16M16 4v16M4 8h4M16 16h4" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></svg>
+        Compare scans
+      </button>
+      <button class="nav" data-page="sim">
+        <svg viewBox="0 0 24 24"><path d="M4 8.5 12 4l8 4.5v7L12 20l-8-4.5Z M4 8.5l8 4.5 8-4.5M12 13v7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>
+        Simulator
+      </button>
+    </div>
 
     <button id="liveCard" class="liveCard hidden">
       <span class="pulse"></span>
@@ -29,165 +45,380 @@
       <span class="watch">Watch</span>
     </button>
 
-    <div class="railHead">
-      <span>Scans</span>
-      <button id="compareOpen" class="ghost small" title="See what changed between two scans">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 4v16M16 4v16M4 8h4M16 16h4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
-        Compare
+    <div class="menuFoot"><span id="droneDot" class="dot"></span><span id="droneStatus">Drone on its dock</span></div>
+  </nav>
+
+  <main class="pages">
+
+    <!-- ============================================================ Dashboard -->
+    <section id="page-dash" class="page scroll">
+      <header class="pageHead">
+        <div>
+          <h1 id="hello">Welcome home</h1>
+          <p class="dim" id="dashSub">Your drone maps your home and finds things in it.</p>
+        </div>
+      </header>
+
+      <button id="dashMission" class="missionBanner hidden">
+        <span class="pulse"></span>
+        <span class="liveText"><b id="dashMissionName">Scanning</b><small id="dashMissionStep">Starting…</small></span>
+        <span class="primary fake">Watch live</span>
       </button>
-    </div>
-    <div id="scanList" class="scanList"></div>
 
-    <div class="railFoot"><a href="sim.html" target="delta-simulator">Open the Simulator</a></div>
-  </aside>
-
-  <main class="stage">
-    <header class="topbar">
-      <div class="title">
-        <h1 id="scanTitle">&nbsp;</h1>
-        <span id="scanWhen" class="dim"></span>
-      </div>
-
-      <div class="search">
-        <svg viewBox="0 0 24 24" class="glass" aria-hidden="true"><circle cx="11" cy="11" r="6.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="m16 16 4.5 4.5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
-        <input id="search" type="search" placeholder="Find an object or a room" autocomplete="off">
-        <div id="results" class="results hidden"></div>
-      </div>
-
-      <div class="seg" id="views">
-        <button data-form="splat">3D</button>
-        <button data-form="grey">Model</button>
-        <button data-form="photo">Photo</button>
-        <button data-form="plan">Floor plan</button>
-      </div>
-    </header>
-
-    <div class="view" id="view">
-      <canvas id="scene"></canvas>
-      <canvas id="sheet" class="hidden"></canvas>
-
-      <div id="loading" class="loading hidden"><span class="spinner"></span><span id="loadingText">Loading…</span></div>
-
-      <div id="empty" class="empty hidden">
-        <h2>No scans of this home yet</h2>
-        <p>Start a scan and the drone will fly through the home and map it.</p>
-        <button class="primary" id="emptyScan">New scan</button>
-      </div>
-
-      <!-- A room scan shows only that room, unless asked for the whole home. -->
-      <div id="areaChip" class="chip floating bottomCenter hidden">
-        <span id="areaText"></span>
-        <button id="areaToggle" class="link">Show whole home</button>
-      </div>
-
-      <!-- Comparing two scans. -->
-      <div id="compareBar" class="compareBar floating topCenter hidden">
-        <div class="seg small" id="beforeAfter">
-          <button data-show="base">Before <span id="baseWhen"></span></button>
-          <button data-show="other">After <span id="otherWhen"></span></button>
-        </div>
-        <div class="legend">
-          <span><i class="sw new"></i>New <b id="sumNew"></b></span>
-          <span><i class="sw gone"></i>Removed <b id="sumGone"></b></span>
-          <span><i class="sw height"></i>Height changed <b id="sumHeight"></b></span>
-        </div>
-        <button id="compareClose" class="icon" title="Stop comparing" aria-label="Stop comparing">&times;</button>
-      </div>
-
-      <div id="changeList" class="panel floating left hidden"></div>
-
-      <!-- What was picked: an object, a room, a change. -->
-      <div id="card" class="panel floating right hidden">
-        <button id="cardClose" class="icon" aria-label="Close">&times;</button>
-        <div id="cardBody"></div>
-      </div>
-
-      <div class="zoom floating bottomRight">
-        <button id="zoomIn" class="icon" title="Zoom in" aria-label="Zoom in">+</button>
-        <button id="zoomOut" class="icon" title="Zoom out" aria-label="Zoom out">&minus;</button>
-        <button id="zoomFit" class="icon" title="Whole view" aria-label="Whole view">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+      <h2 class="sectionTitle">Quick actions</h2>
+      <div class="quick">
+        <button class="quickCard accent" data-go="new-fresh">
+          <span class="qIcon"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="1.9"/><path d="M12 8v8M8 12h8" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></svg></span>
+          <b>New scan</b><small>Map a new environment</small>
+        </button>
+        <button class="quickCard" data-go="new-existing">
+          <span class="qIcon"><svg viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.3-5.6M20 4v4h-4" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
+          <b>Rescan</b><small>Update a saved environment</small>
+        </button>
+        <button class="quickCard" data-go="envs">
+          <span class="qIcon"><svg viewBox="0 0 24 24"><rect x="4" y="4" width="7" height="7" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.9"/><rect x="13" y="4" width="7" height="7" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.9"/><rect x="4" y="13" width="7" height="7" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.9"/><rect x="13" y="13" width="7" height="7" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.9"/></svg></span>
+          <b>My environments</b><small>Maps, objects and views</small>
+        </button>
+        <button class="quickCard" data-go="compare">
+          <span class="qIcon"><svg viewBox="0 0 24 24"><path d="M8 4v16M16 4v16M4 8h4M16 16h4" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></svg></span>
+          <b>Compare scans</b><small>See what changed</small>
         </button>
       </div>
 
-      <div id="hint" class="hint floating bottomLeft"></div>
-    </div>
+      <div class="sectionRow">
+        <h2 class="sectionTitle">Recent environments</h2>
+        <button class="link" data-go="envs">See all</button>
+      </div>
+      <div id="recentEnvs" class="envGrid"></div>
+    </section>
 
-    <!-- Watching a scan as it happens. -->
-    <section id="livePage" class="livePage hidden">
-      <div class="liveTop">
+    <!-- ========================================================= Environments -->
+    <section id="page-envs" class="page scroll hidden">
+      <header class="pageHead">
         <div>
-          <div class="liveTag"><span class="pulse"></span><span id="liveTag">LIVE</span></div>
+          <h1>My environments</h1>
+          <p class="dim">Every place your drone has mapped.</p>
+        </div>
+        <button class="primary" data-go="new-fresh">
+          <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>
+          New environment
+        </button>
+      </header>
+      <div id="allEnvs" class="envGrid"></div>
+    </section>
+
+    <!-- ===================================================== One environment -->
+    <section id="page-env" class="page envPage hidden">
+      <aside class="scansCol">
+        <button class="back ghost small" data-go="envs">
+          <svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          My environments
+        </button>
+        <div class="envTitle">
+          <h1 id="envName">&nbsp;</h1>
+          <button id="envEdit" class="icon ghost" title="Name and description" aria-label="Edit environment">
+            <svg viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>
+          </button>
+        </div>
+        <p id="envAbout" class="dim about"></p>
+        <div class="envActions">
+          <button class="primary" id="envRescan">
+            <svg viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.3-5.6M20 4v4h-4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            Rescan
+          </button>
+          <button id="compareOpen">
+            <svg viewBox="0 0 24 24"><path d="M8 4v16M16 4v16M4 8h4M16 16h4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+            Compare
+          </button>
+        </div>
+        <div class="railHead"><span>Scans</span><span id="scanCount"></span></div>
+        <div id="scanList" class="scanList"></div>
+      </aside>
+
+      <div class="stage">
+        <header class="topbar">
+          <div class="title">
+            <h1 id="scanTitle">&nbsp;</h1>
+            <span id="scanWhen" class="dim"></span>
+          </div>
+
+          <div class="search">
+            <svg viewBox="0 0 24 24" class="glass" aria-hidden="true"><circle cx="11" cy="11" r="6.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="m16 16 4.5 4.5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+            <input id="search" type="search" placeholder="Find an object or a room" autocomplete="off">
+            <div id="results" class="results hidden"></div>
+          </div>
+        </header>
+
+        <div class="viewBar">
+          <div class="seg" id="views">
+            <button data-form="splat">3D scan</button>
+            <button data-form="grey">Grey model</button>
+            <button data-form="photo">Photo</button>
+            <button data-form="plan">Floor plan</button>
+            <button data-form="objects">Objects</button>
+            <button data-form="occupancy">Occupancy</button>
+            <button data-form="height">Heights</button>
+            <button data-form="walk">
+              <svg viewBox="0 0 24 24"><path d="M3 8h3l2-3h8l2 3h3v11H3Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><circle cx="12" cy="13" r="3.5" fill="none" stroke="currentColor" stroke-width="1.8"/></svg>
+              Walk in
+            </button>
+          </div>
+          <div id="lookingChip" class="lookingChip hidden"></div>
+        </div>
+
+        <div class="view" id="view">
+          <canvas id="scene"></canvas>
+          <canvas id="sheet" class="hidden"></canvas>
+
+          <div id="loading" class="loading hidden"><span class="spinner"></span><span id="loadingText">Loading…</span></div>
+
+          <div id="empty" class="empty hidden">
+            <h2>No scans of this environment yet</h2>
+            <p>Start a scan and the drone will fly through it and map it.</p>
+            <button class="primary" id="emptyScan">New scan</button>
+          </div>
+
+          <div id="areaChip" class="chip floating bottomCenter hidden">
+            <span id="areaText"></span>
+            <button id="areaToggle" class="link">Show whole home</button>
+          </div>
+
+          <div id="compareBar" class="compareBar floating topCenter hidden">
+            <div class="seg small" id="beforeAfter">
+              <button data-show="base">Before <span id="baseWhen"></span></button>
+              <button data-show="other">After <span id="otherWhen"></span></button>
+            </div>
+            <div class="legend">
+              <span><i class="sw new"></i>New <b id="sumNew"></b></span>
+              <span><i class="sw gone"></i>Removed <b id="sumGone"></b></span>
+              <span><i class="sw height"></i>Height changed <b id="sumHeight"></b></span>
+            </div>
+            <button id="compareClose" class="icon" title="Stop comparing" aria-label="Stop comparing">&times;</button>
+          </div>
+
+          <div id="changeList" class="panel floating left hidden"></div>
+
+          <div id="card" class="panel floating right hidden">
+            <button id="cardClose" class="icon" aria-label="Close">&times;</button>
+            <div id="cardBody"></div>
+          </div>
+
+          <!-- Walk in: what the drone saw from where it stood. -->
+          <div id="walkPanel" class="walkPanel panel floating right hidden">
+            <div class="walkPic"><img id="walkPic" alt="What the drone saw"><div id="walkNone" class="walkNone">Click anywhere on the map to see what the drone saw there.</div></div>
+            <div class="walkBar">
+              <button id="walkLeft" class="icon" title="Look left (A)" aria-label="Look left">
+                <svg viewBox="0 0 24 24"><path d="M5 12a7 7 0 1 0 2-5M4 4v4h4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              </button>
+              <button id="walkBack" class="icon" title="Back along the flight (←)" aria-label="Back">
+                <svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+              </button>
+              <span id="walkNote" class="dim"></span>
+              <button id="walkOn" class="icon" title="On along the flight (→)" aria-label="On">
+                <svg viewBox="0 0 24 24"><path d="M9 5l7 7-7 7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+              </button>
+              <button id="walkRight" class="icon" title="Look right (D)" aria-label="Look right">
+                <svg viewBox="0 0 24 24"><path d="M19 12a7 7 0 1 1-2-5M20 4v4h-4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              </button>
+            </div>
+          </div>
+
+          <div class="zoom floating bottomRight">
+            <button id="zoomIn" class="icon" title="Zoom in" aria-label="Zoom in">+</button>
+            <button id="zoomOut" class="icon" title="Zoom out" aria-label="Zoom out">&minus;</button>
+            <button id="zoomFit" class="icon" title="Whole view" aria-label="Whole view">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+            </button>
+          </div>
+
+          <div id="hint" class="hint floating bottomLeft"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============================================================= New scan -->
+    <section id="page-new" class="page scroll hidden">
+      <header class="pageHead">
+        <div>
+          <h1>New scan</h1>
+          <p class="dim" id="newSub">The drone takes off from its dock, scans and comes back by itself.</p>
+        </div>
+        <ol class="crumbs" id="crumbs">
+          <li data-crumb="where">Where</li>
+          <li data-crumb="what">What to scan</li>
+          <li data-crumb="go">Start</li>
+        </ol>
+      </header>
+
+      <!-- 1. New or existing -->
+      <div id="stepWhere" class="wStep">
+        <h2 class="question">Where do you want to scan?</h2>
+        <div class="bigChoices">
+          <button class="bigChoice" id="pickFresh">
+            <span class="qIcon big"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M12 8v8M8 12h8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg></span>
+            <b>Create a new environment</b>
+            <small>Scan a place that hasn't been mapped before. The drone explores all of it and finds the rooms itself.</small>
+          </button>
+          <button class="bigChoice" id="pickExisting">
+            <span class="qIcon big"><svg viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.3-5.6M20 4v4h-4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
+            <b>Use an existing environment</b>
+            <small>Revisit a saved map: scan all of it again, or only the rooms, area or object you choose.</small>
+          </button>
+        </div>
+      </div>
+
+      <!-- 2a. A new environment -->
+      <form id="stepFresh" class="wStep formCard hidden" autocomplete="off">
+        <h2 class="question">Create environment</h2>
+        <label class="field">
+          <span>Environment name</span>
+          <input id="freshName" maxlength="60" placeholder="e.g. My apartment">
+        </label>
+        <label class="field">
+          <span>Description <em>(optional)</em></span>
+          <input id="freshAbout" maxlength="200" placeholder="e.g. Second floor, two bedrooms">
+        </label>
+        <label class="field">
+          <span>Where is the drone? <em>(simulation)</em></span>
+          <select id="freshPlace"></select>
+          <small class="dim">The house the drone is put down in. You can look at it and arrange it first in the <button type="button" class="link" data-go="sim">Simulator</button>.</small>
+        </label>
+        <div class="field">
+          <span>What should the drone do?</span>
+          <div class="choices three" id="freshTask"></div>
+        </div>
+        <div class="field objectsField hidden" id="freshObjectsField">
+          <span>Objects to search for</span>
+          <div class="objectChips" id="freshObjects"></div>
+        </div>
+        <div id="freshError" class="error hidden"></div>
+        <div class="buttons">
+          <button type="button" class="ghost" data-back="where">Back</button>
+          <button type="submit" class="primary" id="freshGo">Start scan</button>
+        </div>
+      </form>
+
+      <!-- 2b. Which environment -->
+      <div id="stepPick" class="wStep hidden">
+        <h2 class="question">Which environment?</h2>
+        <div id="pickEnvs" class="envGrid"></div>
+        <div class="buttons left"><button type="button" class="ghost" data-back="where">Back</button></div>
+      </div>
+
+      <!-- 3. Where in it, like a robot vacuum's app -->
+      <div id="stepArea" class="wStep areaStep hidden">
+        <div class="areaSide">
+          <h2 class="question small" id="areaEnvName">Where should it scan?</h2>
+          <div class="areaModes" id="areaModes">
+            <label class="mode"><input type="radio" name="mode" value="all" checked><span><b>Entire environment</b><small>Every room, about 40 minutes</small></span></label>
+            <label class="mode"><input type="radio" name="mode" value="rooms"><span><b>Select rooms</b><small>Click rooms on the map</small></span></label>
+            <label class="mode"><input type="radio" name="mode" value="region"><span><b>Draw a region</b><small>Drag a box on the map</small></span></label>
+            <label class="mode"><input type="radio" name="mode" value="inspect"><span><b>Inspect an object or spot</b><small>Pick an object, or click a spot</small></span></label>
+            <label class="mode"><input type="radio" name="mode" value="again"><span><b>Remap an earlier area</b><small>The same area as a past scan</small></span></label>
+          </div>
+          <div id="dockNote" class="note hidden">The dock was moved since the last scan, so only the entire environment can be scanned now.</div>
+        </div>
+
+        <div class="areaMain">
+          <div class="areaMapBox">
+            <canvas id="areaMap"></canvas>
+            <div id="areaPrompt" class="areaPrompt"></div>
+            <div class="zoom floating bottomRight">
+              <button type="button" id="areaFit" class="icon" title="Whole map" aria-label="Whole map">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+              </button>
+            </div>
+          </div>
+          <div id="areaPickers" class="areaPickers"></div>
+
+          <div class="areaForm">
+            <label class="field">
+              <span>Scan name</span>
+              <input id="areaName" maxlength="60">
+            </label>
+            <div class="field">
+              <span>What should the drone do?</span>
+              <div class="choices three" id="areaTask"></div>
+            </div>
+            <div class="field objectsField hidden" id="areaObjectsField">
+              <span>Objects to search for</span>
+              <div class="objectChips" id="areaObjects"></div>
+            </div>
+            <div id="areaError" class="error hidden"></div>
+            <div class="buttons">
+              <button type="button" class="ghost" data-back="pick">Back</button>
+              <button type="button" class="primary" id="areaGo">Start scan</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ======================================================= Active mission -->
+    <section id="page-mission" class="page mission hidden">
+      <header class="missionHead">
+        <div>
+          <div class="liveTag" id="liveTagBox"><span class="pulse"></span><span id="liveTag">LIVE</span></div>
           <h1 id="liveName">Scanning</h1>
           <span id="liveWhat" class="dim"></span>
         </div>
         <div class="liveActions">
           <span id="liveClock" class="clock">0:00</span>
-          <button id="liveHide" class="ghost">Back to my scans</button>
+          <button id="livePause" title="Hold where it is">
+            <svg viewBox="0 0 24 24"><path d="M8 5v14M16 5v14" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/></svg>
+            <span>Pause</span>
+          </button>
+          <button id="liveHome" class="primary" title="Stop exploring, fly back to the dock, and make the map from what it saw">
+            <svg viewBox="0 0 24 24"><path d="M4 11 12 4l8 7v9h-5v-6H9v6H4Z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>
+            <span>Return home</span>
+          </button>
           <button id="liveCancel" class="danger" title="Stop now and keep nothing">Cancel</button>
-          <button id="liveStop" class="primary" title="Stop scanning, fly home, and make the map from what it saw">Finish now</button>
+          <button id="liveOpen" class="primary hidden">Open the map</button>
         </div>
-      </div>
+      </header>
 
-      <div class="liveBody">
+      <div class="missionBody">
         <div class="camera">
           <canvas id="liveCam"></canvas>
           <div id="camNote" class="camNote"></div>
-          <div class="camLabel">Drone camera</div>
-          <canvas id="radar" class="radar" width="300" height="300" title="What the drone's laser sees around it"></canvas>
+          <div class="camLabel"><span class="recDot"></span>Drone view</div>
         </div>
 
-        <ol id="steps" class="steps">
-          <li data-stage="prepare"><b>Getting ready</b><small>Planning the route</small></li>
-          <li data-stage="fly"><b>Flying &amp; scanning</b><small>The drone looks at every room</small></li>
-          <li data-stage="build"><b>Building the 3D map</b><small>Turning the pictures into 3D</small></li>
-          <li data-stage="objects"><b>Finding objects</b><small>Furniture, doors and more</small></li>
-          <li data-stage="maps"><b>Making the maps</b><small>Photo from above and floor plan</small></li>
-          <li data-stage="done"><b>Ready</b><small>Open it to look around</small></li>
-        </ol>
+        <aside class="missionSide">
+          <div class="doing" id="doing">Getting ready…</div>
+          <div class="miniMap">
+            <div class="miniHead"><b id="mapTitle">Map</b><small id="mapNote" class="dim"></small></div>
+            <canvas id="liveMap"></canvas>
+          </div>
+          <div id="lookingFor" class="lookingFor hidden"></div>
+          <ol id="steps" class="steps">
+            <li data-stage="prepare"><b>Getting ready</b><small>Planning the route</small></li>
+            <li data-stage="fly"><b>Flying &amp; scanning</b><small>The drone looks round each spot</small></li>
+            <li data-stage="build"><b>Building the 3D map</b><small>Turning the pictures into 3D</small></li>
+            <li data-stage="objects"><b>Finding objects</b><small>Furniture, doors and more</small></li>
+            <li data-stage="maps"><b>Making the maps</b><small>Photo, floor plan, objects</small></li>
+            <li data-stage="done"><b>Ready</b><small>Open it to look around</small></li>
+          </ol>
+        </aside>
       </div>
+    </section>
+
+    <!-- ============================================================ Simulator -->
+    <section id="page-sim" class="page simPage hidden">
+      <header class="simHead">
+        <div>
+          <h1>Simulator</h1>
+          <p class="dim">Pick the house, move its furniture, place the dock, look round in 3D, and save it. Your next scan flies in it.</p>
+        </div>
+        <button id="simWindow">
+          <svg viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-8 8M18 14v5H5V6h5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          Open in its own window
+        </button>
+      </header>
+      <iframe id="simFrame" title="DELTA Simulator"></iframe>
     </section>
   </main>
 </div>
-
-<!-- New scan -->
-<dialog id="newDialog" class="dialog">
-  <form method="dialog" id="newForm">
-    <h2>New scan</h2>
-    <p class="dim" id="newIntro">The drone takes off from its dock, scans and comes back by itself.</p>
-
-    <label class="field">
-      <span>Name</span>
-      <input id="newName" maxlength="60" placeholder="e.g. After moving the sofa" required>
-    </label>
-
-    <div class="field">
-      <span>What to scan</span>
-      <div class="choices">
-        <label class="choice">
-          <input type="radio" name="scope" value="house" checked>
-          <span><b>Whole home</b><small>About 40 minutes</small></span>
-        </label>
-        <label class="choice" id="roomChoice">
-          <input type="radio" name="scope" value="room">
-          <span><b>One room</b><small id="roomWhy">About 15 minutes</small></span>
-        </label>
-      </div>
-    </div>
-
-    <label class="field hidden" id="roomField">
-      <span>Room</span>
-      <select id="newRoom"></select>
-    </label>
-
-    <div id="newError" class="error hidden"></div>
-
-    <div class="buttons">
-      <button value="cancel" class="ghost" formnovalidate>Cancel</button>
-      <button id="newGo" value="go" class="primary">Start scan</button>
-    </div>
-  </form>
-</dialog>
 
 <!-- Compare two scans -->
 <dialog id="compareDialog" class="dialog">
@@ -195,6 +426,7 @@
     <h2>Compare scans</h2>
     <p class="dim">See what is new, what was removed and what changed height.</p>
 
+    <label class="field" id="cmpEnvField"><span>Environment</span><select id="cmpEnv"></select></label>
     <label class="field"><span>Before</span><select id="cmpBase"></select></label>
     <label class="field"><span>After</span><select id="cmpOther"></select></label>
 
@@ -223,6 +455,19 @@
     <label class="field"><span>Name</span><input id="renameName" maxlength="60" required></label>
     <div class="buttons">
       <button value="hide" class="danger" formnovalidate style="margin-right:auto">Remove scan</button>
+      <button value="cancel" class="ghost" formnovalidate>Cancel</button>
+      <button value="go" class="primary">Save</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- Name and describe an environment -->
+<dialog id="envDialog" class="dialog small">
+  <form method="dialog">
+    <h2>Edit environment</h2>
+    <label class="field"><span>Name</span><input id="envNameIn" maxlength="60" required></label>
+    <label class="field"><span>Description</span><input id="envAboutIn" maxlength="200"></label>
+    <div class="buttons">
       <button value="cancel" class="ghost" formnovalidate>Cancel</button>
       <button value="go" class="primary">Save</button>
     </div>

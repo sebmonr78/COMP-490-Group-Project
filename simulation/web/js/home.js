@@ -1,19 +1,29 @@
-// DELTA Home: the app for the person whose home it is. Their scans, a new
-// one (watched live while the drone flies), find an object or a room, look
-// at the map four ways, and see what changed between two scans.
+// DELTA Home: the app for the person whose home it is.
 //
-// The drawing is the viewer's own (gl, splat, mesh, camera, flat, things);
-// this page only decides what is shown. The engineer's views stay in the
-// classic viewer (index.html) and the House lab (lab.html).
+//   Dashboard        quick actions, recent environments, the scan going on
+//   My environments  every place mapped; one of them: its scans, its maps
+//                    (3D, grey, photo, floor plan, objects, occupancy,
+//                    heights), walking in on the drone's own pictures,
+//                    finding an object, comparing two scans
+//   New scan         a new environment, or an existing one -- all of it,
+//                    rooms, a drawn region, an object, an earlier area
+//   Mission          the drone's own view, where it is on the map,
+//                    pause / resume / return home / cancel
+//   Simulator        the world the drone flies in (sim.html)
+//
+// The drawing is the viewer's own (gl, splat, mesh, camera, flat, things,
+// eyes); this page only decides what is shown.
 
 import { context, multiply } from "./gl.js";
 import { Shapes, fetchShape } from "./mesh.js";
 import { Splat } from "./splat.js";
 import { Camera } from "./camera.js";
 import { Flat } from "./flat.js";
+import { Eyes } from "./eyes.js";
 import * as T from "./things.js";
 
-const FLAT = { photo: "4_topdown_photo.png", plan: "5_floor_plan.png" };
+const FLAT = { photo: "4_topdown_photo.png", plan: "5_floor_plan.png", objects: "8_semantic.png",
+               occupancy: "6_occupancy.png", height: "7_height.png", walk: "4_topdown_photo.png" };
 const CHANGE = { appeared: [46, 170, 90], gone: [224, 72, 72], "changed height": [235, 160, 30] };
 const CHANGE_NAME = { appeared: "New", gone: "Removed", "changed height": "Height changed" };
 const CHANGE_TITLE = { appeared: "Something new", gone: "Something removed", "changed height": "Height changed" };
@@ -25,18 +35,25 @@ const MANY = { bed: "Beds", sofa: "Sofas", chair: "Chairs & stools", table: "Tab
                refrigerator: "Fridges", toilet: "Toilets", bath: "Baths & showers", sink: "Sinks", door: "Doors" };
 const ALSO = { chair: "stool seat", table: "desk counter island", television: "tv screen monitor",
                refrigerator: "fridge freezer", bath: "bathtub shower tub", sofa: "couch settee", bed: "mattress" };
+const TASKS = [["map", "Map the environment", "Every map, as always"],
+               ["search", "Search for objects", "Find the ones you pick"],
+               ["both", "Map and search", "The maps, and the objects marked"]];
 
 const $ = (s) => document.querySelector(s);
+const $$ = (s) => [...document.querySelectorAll(s)];
 const canvas3d = $("#scene");
 const canvas2d = $("#sheet");
 const gl = context(canvas3d);
 const shapes = new Shapes(gl);
 const splat = new Splat(gl);
 const flat = new Flat(canvas2d);
+const eyes = new Eyes();
 let camera = null;
 
 const state = {
+  page: "dash",
   homes: [],
+  docks: {},
   home: null,
   scan: null,
   folder: null,
@@ -44,7 +61,7 @@ const state = {
   form: "splat",
   loaded: {},
   splatFor: null,
-  area: null,            // a room scan: {loop, room}; only it is shown unless `whole`
+  area: null,            // a part scan: {loops, room}; only it is shown unless `whole`
   whole: false,
   everyThing: [],
   things: [],
@@ -58,6 +75,7 @@ const state = {
   running: null,
   seenJob: null,
   goal: null,            // where the camera is gliding to
+  walkAt: null,          // the picture walked to
 };
 
 // ---------------------------------------------------------------------------
@@ -66,14 +84,16 @@ const state = {
 const when = (m) => new Date(m.when).toLocaleString([], { month: "short", day: "numeric", hour: "numeric",
                                                          minute: "2-digit" });
 const day = (m) => new Date(m.when).toLocaleString([], { month: "short", day: "numeric" });
-const roomOf = (m) => (m.scope || "").replace("room: ", "");
-const isRoom = (m) => (m.scope || "").startsWith("room");
-const nameOf = (m) => m.name || (isRoom(m) ? roomOf(m) : "Whole home");
+const roomOf = (m) => (m.scope || "").replace(/^(room|area): /, "");
+const isPart = (m) => /^(room|area)/.test(m.scope || "");
+const nameOf = (m) => m.name || (isPart(m) ? roomOf(m) : "Whole home");
 const newestFirst = (home) => home.maps.slice().sort((a, b) => b.when.localeCompare(a.when));
 const rgb = (c, a = 1) => `rgba(${c[0]}, ${c[1]}, ${c[2]}, ${a})`;
 const m2 = (x) => `${Number(x).toFixed(Number(x) < 10 ? 1 : 0)} m²`;
 const metres = (s) => `${s[0].toFixed(1)} × ${s[1].toFixed(1)} m`;
 const escape = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const homeOf = (id) => state.homes.find((h) => h.id === id);
+const scanned = () => state.homes.filter((h) => h.maps.length);
 
 async function api(path, body) {
   const asked = await fetch(path, body === undefined ? {} : {
@@ -102,13 +122,134 @@ function inLoop(loop, [x, y]) {
 const edgeOf = (room) => (room.outline?.length >= 3 ? room.outline : room.corners);
 const middleOf = (loop) => loop.reduce((m, q) => [m[0] + q[0] / loop.length, m[1] + q[1] / loop.length], [0, 0]);
 const onlyFlown = () => !!state.area && !state.whole;
+const inArea = (xy) => state.area.loops.some((loop) => inLoop(loop, xy));
+const loopsOf = (m) => m.areas || (m.area ? [m.area] : null);
 
 function roomAt(xy) {
   return state.rooms.find((room) => inLoop(edgeOf(room), xy))?.name || "";
 }
 
+// Has the dock been moved (in the Simulator) since this scan was flown? A
+// part of a home is laid into the scan it came from, so it needs the same dock.
+function dockMoved(home, scan) {
+  const now = state.docks?.[home.id];
+  if (!now || !scan) return false;
+  if (scan.dock) {
+    const turn = Math.abs(Math.atan2(Math.sin(now.heading - scan.dock.heading), Math.cos(now.heading - scan.dock.heading)));
+    return Math.hypot(now.xy[0] - scan.dock.xy[0], now.xy[1] - scan.dock.xy[1]) > 0.05 || turn > 0.03;
+  }
+  return !!now.placed && now.placed > scan.when;
+}
+
+// A flat map's pixels and its metres (map.json's bounds and pixel size).
+function pixelOf(details, picture, xy) {
+  const low = details.bounds[0];
+  const pixel = details.pixel ?? 0.0125;
+  return [(xy[0] - low[0]) / pixel, picture.height - (xy[1] - low[1]) / pixel];
+}
+
+function metresOf(details, picture, [px, py]) {
+  const low = details.bounds[0];
+  const pixel = details.pixel ?? 0.0125;
+  return [low[0] + px * pixel, low[1] + (picture.height - py) * pixel];
+}
+
+function traceOn(ink, loop, details, picture) {
+  ink.beginPath();
+  loop.forEach((corner, i) => {
+    const [x, y] = pixelOf(details, picture, corner);
+    if (i) ink.lineTo(x, y); else ink.moveTo(x, y);
+  });
+  ink.closePath();
+}
+
+function tag(ink, words, [x, y], scale) {
+  ink.font = `600 ${13 / scale}px Inter, Segoe UI, sans-serif`;
+  const w = ink.measureText(words).width;
+  const pad = 6 / scale;
+  ink.fillStyle = "rgba(14, 17, 24, 0.88)";
+  ink.beginPath();
+  ink.roundRect(x - w / 2 - pad, y - 18 / scale, w + 2 * pad, 22 / scale, 6 / scale);
+  ink.fill();
+  ink.fillStyle = "#fff";
+  ink.textAlign = "center";
+  ink.fillText(words, x, y - 2 / scale);
+  ink.textAlign = "start";
+}
+
 // ---------------------------------------------------------------------------
-// Homes and their scans
+// Pages and the menu
+
+const PAGES = ["dash", "envs", "env", "new", "mission", "sim"];
+const MENU = { dash: "dash", envs: "envs", env: "envs", new: "new", mission: "dash", sim: "sim" };
+
+function show(page) {
+  state.page = page;
+  for (const p of PAGES) $(`#page-${p}`).classList.toggle("hidden", p !== page);
+  $$(".nav").forEach((b) => b.classList.toggle("on", b.dataset.page === MENU[page]));
+  if (page !== "mission") stopMission();
+  if (page === "env") requestAnimationFrame(() => size());
+}
+
+async function go(where, extra = {}) {
+  if (where === "dash") { renderDash(); show("dash"); }
+  else if (where === "envs") { renderEnvs(); show("envs"); }
+  else if (where === "env") { show("env"); await openEnv(extra.home, extra.scan); }
+  else if (where === "new" || where === "new-fresh" || where === "new-existing") {
+    if (scanJob() && state.running?.alive) return openMission();
+    startWizard(where === "new" ? null : where === "new-fresh" ? "fresh" : "existing", extra.home);
+    show("new");
+  } else if (where === "compare") openCompareFromMenu();
+  else if (where === "sim") {
+    if (!$("#simFrame").src) $("#simFrame").src = "sim.html";
+    show("sim");
+  } else if (where === "mission") openMission();
+}
+
+$$(".nav").forEach((b) => b.addEventListener("click", () => go(b.dataset.page)));
+document.addEventListener("click", (event) => {
+  const b = event.target.closest("[data-go]");
+  if (b) go(b.dataset.go);
+});
+
+// ---------------------------------------------------------------------------
+// Environments: the dashboard's and the list's cards
+
+function envCard(home, onPick) {
+  const card = document.createElement("button");
+  const maps = newestFirst(home);
+  const newest = maps[0];
+  const going = scanJob()?.house === home.id && state.running?.alive;
+  card.className = "envCard";
+  card.innerHTML = (newest
+    ? `<div class="pic" style="background-image:url('data/${newest.folder}/4_topdown_photo.png')"></div>`
+    : '<div class="pic none">Not scanned yet</div>')
+    + (going ? '<span class="badge"><span class="pulse"></span>Scanning now</span>' : "")
+    + `<div class="words"><b>${escape(home.name)}</b>`
+    + (home.about ? `<span class="about">${escape(home.about)}</span>` : "")
+    + `<small>${maps.length ? `${maps.length} scan${maps.length > 1 ? "s" : ""} · last ${day(newest)}` : "No scans yet"}</small></div>`;
+  card.addEventListener("click", () => (onPick ? onPick(home) : go("env", { home: home.id })));
+  return card;
+}
+
+function renderDash() {
+  const hour = new Date().getHours();
+  $("#hello").textContent = hour < 12 ? "Good morning" : hour < 18 ? "Good afternoon" : "Good evening";
+  const box = $("#recentEnvs");
+  box.innerHTML = "";
+  const recent = scanned().sort((a, b) => newestFirst(b)[0].when.localeCompare(newestFirst(a)[0].when)).slice(0, 6);
+  recent.forEach((home) => box.appendChild(envCard(home)));
+  if (!recent.length) box.innerHTML = '<div class="emptyCard">No environments yet. Start with <b>New scan</b>.</div>';
+  $("#dashSub").textContent = `${scanned().length} environment${scanned().length === 1 ? "" : "s"} mapped. `
+    + "Your drone maps them and finds things in them.";
+}
+
+function renderEnvs() {
+  const box = $("#allEnvs");
+  box.innerHTML = "";
+  scanned().forEach((home) => box.appendChild(envCard(home)));
+  if (!scanned().length) box.innerHTML = '<div class="emptyCard">No environments yet.</div>';
+}
 
 async function loadHomes() {
   try {
@@ -120,23 +261,27 @@ async function loadHomes() {
     // Opened from plain files: looking only, no scanning.
     state.server = false;
     state.homes = (await (await fetch("data/houses.json")).json()).houses;
-    $("#newScan").disabled = true;
-    $("#newScan").title = "Scanning needs the DELTA server (web/serve.py)";
+    $("#droneStatus").textContent = "Viewing only (no server)";
+    $("#droneDot").className = "dot off";
   }
-
-  $("#homePick").innerHTML = state.homes.map((h) => `<option value="${h.id}">${escape(h.name)}</option>`).join("");
 }
 
-async function openHome(id, scanId) {
-  const home = state.homes.find((h) => h.id === id) || state.homes.find((h) => h.maps.length) || state.homes[0];
+// ---------------------------------------------------------------------------
+// One environment and its scans
+
+async function openEnv(id, scanId) {
+  const home = homeOf(id) || scanned()[0] || state.homes[0];
   state.home = home;
-  $("#homePick").value = home.id;
   localStorage.setItem("delta-home", home.id);
   closeCompare(false);
 
+  $("#envName").textContent = home.name;
+  $("#envAbout").textContent = home.about || "";
   const maps = newestFirst(home);
+  $("#scanCount").textContent = maps.length ? String(maps.length) : "";
   $("#empty").classList.toggle("hidden", maps.length > 0);
   $("#compareOpen").disabled = maps.length < 2;
+  $("#envRescan").disabled = !state.server;
 
   if (!maps.length) {
     state.scan = null;
@@ -159,8 +304,8 @@ function fillList() {
     row.tabIndex = 0;
     row.innerHTML = `<div class="thumb" style="background-image:url('data/${m.folder}/4_topdown_photo.png')"></div>`
       + `<div class="words"><div class="name">${escape(nameOf(m))}</div>`
-      + `<div class="meta">${when(m)}<span class="tag">${isRoom(m) ? "Room" : "Whole home"}</span></div></div>`
-      + `<button class="more" title="Rename" aria-label="Rename">`
+      + `<div class="meta">${when(m)}<span class="tag">${isPart(m) ? "Part" : "Whole"}</span></div></div>`
+      + `<button class="more" title="Rename or remove" aria-label="Rename or remove">`
       + `<svg viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg></button>`;
     row.addEventListener("click", (event) => {
       if (event.target.closest(".more")) return rename(m);
@@ -177,17 +322,19 @@ async function openScan(id, keep = false) {
   const scan = state.home.maps.find((m) => m.id === id);
   state.scan = scan;
   state.whole = false;
-  state.area = scan.area ? { loop: scan.area, room: roomOf(scan) } : null;
+  const loops = loopsOf(scan);
+  state.area = loops ? { loops, room: roomOf(scan) } : null;
   history.replaceState(null, "", `?home=${state.home.id}&scan=${encodeURIComponent(scan.id)}`);
   fillList();
 
   $("#scanTitle").textContent = nameOf(scan);
-  $("#scanWhen").textContent = `${when(scan)} · ${isRoom(scan) ? `${roomOf(scan)} only` : "whole home"}`;
+  $("#scanWhen").textContent = `${when(scan)} · ${isPart(scan) ? `${roomOf(scan)} only` : "whole home"}`;
   showAreaChip();
 
   state.keepView = keep;
   await openMap(scan.folder);
   state.keepView = false;
+  showLooking();
 }
 
 function showAreaChip() {
@@ -195,6 +342,27 @@ function showAreaChip() {
   if (!state.area) return;
   $("#areaText").textContent = state.whole ? "Showing the whole home" : `Only ${state.area.room} was scanned this time`;
   $("#areaToggle").textContent = state.whole ? `Show only ${state.area.room}` : "Show whole home";
+}
+
+// What the person asked the drone to look for, and what it found.
+function showLooking() {
+  const chip = $("#lookingChip");
+  const asked = state.scan?.looking_for || [];
+  chip.classList.toggle("hidden", !asked.length);
+  if (!asked.length) return;
+
+  chip.innerHTML = "Looked for:" + asked.map((kind) => {
+    const n = state.things.filter((t) => t.kind === kind).length;
+    return `<button class="${n ? "" : "none"}" data-look="${kind}"><i style="background:${T.css(T.COLOURS[kind] || [255, 255, 255])}"></i>`
+      + `${MANY[kind] || kind} <b>${n || "none"}</b></button>`;
+  }).join("");
+  chip.querySelectorAll("[data-look]").forEach((b) => b.addEventListener("click", () => {
+    const words = MANY[b.dataset.look];
+    $("#search").value = words;
+    search(words, false);
+    if (state.form === "walk" || state.form === "splat") showForm("plan");
+    flat.paint();
+  }));
 }
 
 // ---------------------------------------------------------------------------
@@ -205,6 +373,7 @@ async function openMap(folder) {
   state.folder = folder;
   state.loaded = {};
   state.splatFor = null;
+  state.walkAt = null;
 
   const details = await (await fetch(`data/${folder}/map.json`)).json();
   state.details = details;
@@ -229,13 +398,12 @@ async function openMap(folder) {
   await showForm(state.form);
 }
 
-// A room scan's map is the room laid into the older map: shown alone unless
+// A part scan's map is the part laid into the older map: shown alone unless
 // the person asks for the whole home.
 function keepFlown() {
   const rooms = (state.details.rooms || []).filter((room) => room.name);
-  state.rooms = onlyFlown() ? rooms.filter((room) => inLoop(state.area.loop, room.middle ?? middleOf(edgeOf(room))))
-                            : rooms;
-  const things = onlyFlown() ? state.everyThing.filter((t) => inLoop(state.area.loop, t.xy)) : state.everyThing;
+  state.rooms = onlyFlown() ? rooms.filter((room) => inArea(room.middle ?? middleOf(edgeOf(room)))) : rooms;
+  const things = onlyFlown() ? state.everyThing.filter((t) => inArea(t.xy)) : state.everyThing;
 
   // Numbered per kind, in the order they lie, and placed in their room.
   const counts = {};
@@ -256,7 +424,7 @@ function keepFlownBlobs(bytes) {
   let n = 0;
 
   for (let i = 0; i < count; i++) {
-    if (inLoop(state.area.loop, [asFloat[i * 8], asFloat[i * 8 + 1]])) {
+    if (inArea([asFloat[i * 8], asFloat[i * 8 + 1]])) {
       kept.set(from.subarray(i * 32, i * 32 + 32), n * 32);
       n++;
     }
@@ -267,18 +435,17 @@ function keepFlownBlobs(bytes) {
 
 async function offerForms(details, folder) {
   const has = new Set(details.flat || []);
-  const scanned = await fetch(`data/${folder}.splat`, { method: "HEAD" }).then((a) => a.ok).catch(() => false);
-  const here = { splat: scanned, grey: !!details.counts?.grey, photo: has.has(FLAT.photo), plan: has.has(FLAT.plan) };
+  const head = (url) => fetch(url, { method: "HEAD" }).then((a) => a.ok).catch(() => false);
+  const [scannedSplat, views] = await Promise.all([head(`data/${folder}.splat`), head(`data/${folder}/views.json`)]);
+  const here = { splat: scannedSplat, grey: !!details.counts?.grey, walk: views && has.has(FLAT.walk) };
+  for (const form of ["photo", "plan", "objects", "occupancy", "height"]) here[form] = has.has(FLAT[form]);
 
-  document.querySelectorAll("#views [data-form]").forEach((button) => {
-    button.classList.toggle("hidden", !here[button.dataset.form]);
-  });
-
+  $$("#views [data-form]").forEach((button) => button.classList.toggle("hidden", !here[button.dataset.form]));
   if (!here[state.form]) state.form = Object.keys(here).find((form) => here[form]) || "photo";
 }
 
 async function needSplat() {
-  const want = state.folder + (onlyFlown() ? "#room" : "");
+  const want = state.folder + (onlyFlown() ? "#part" : "");
   if (state.splatFor === want) return;
 
   loading("Loading the 3D scan…");
@@ -293,22 +460,35 @@ async function needSplat() {
   }
 }
 
+const HINTS = {
+  flat: "Drag to move · Scroll to zoom",
+  walk: "Click anywhere to see what the drone saw there · ← → along its flight · A D to look round",
+  space: "Drag to turn · Right-drag to move · Scroll to zoom",
+};
+
 async function showForm(form) {
   state.form = form;
-  document.querySelectorAll("#views [data-form]").forEach((b) => b.classList.toggle("on", b.dataset.form === form));
+  $$("#views [data-form]").forEach((b) => b.classList.toggle("on", b.dataset.form === form));
 
   const flatName = FLAT[form];
   canvas2d.classList.toggle("hidden", !flatName);
   canvas3d.classList.toggle("hidden", !!flatName);
+  $("#walkPanel").classList.toggle("hidden", form !== "walk");
+  if (form === "walk") $("#card").classList.add("hidden");
   size();
 
-  $("#hint").textContent = flatName ? "Drag to move · Scroll to zoom"
-                                    : "Drag to turn · Right-drag to move · Scroll to zoom";
+  $("#hint").textContent = form === "walk" ? HINTS.walk : flatName ? HINTS.flat : HINTS.space;
+
+  if (form === "walk") {
+    loading("Loading the drone's pictures…");
+    await eyes.load(state.folder);
+    showWalk();
+  }
 
   if (flatName) {
     loading("Loading…");
     await flat.show(`data/${state.folder}/${flatName}`).catch(() => {});
-    if (state.picked) focusOn(state.picked);
+    if (state.picked && form !== "walk") focusOn(state.picked);
   } else if (form === "splat") {
     await needSplat();
   } else if (state.loaded.grey === undefined) {
@@ -329,7 +509,7 @@ function size() {
     const ratio = Math.min(devicePixelRatio || 1, 2);
     const wide = Math.round(canvas.clientWidth * ratio);
     const tall = Math.round(canvas.clientHeight * ratio);
-    if (canvas.width !== wide || canvas.height !== tall) {
+    if (wide && tall && (canvas.width !== wide || canvas.height !== tall)) {
       canvas.width = wide;
       canvas.height = tall;
       changed = true;
@@ -366,7 +546,7 @@ function changeLoops() {
 function frame(now) {
   requestAnimationFrame(frame);
 
-  if (!camera || !canvas3d.clientWidth || FLAT[state.form] || !state.details) return;
+  if (state.page !== "env" || !camera || !canvas3d.clientWidth || FLAT[state.form] || !state.details) return;
 
   const seconds = Math.min((now - (frame.last || now)) / 1000, 0.1);
   frame.last = now;
@@ -434,40 +614,9 @@ function draw() {
   }
 }
 
-function toPixel(xy) {
-  const low = state.details.bounds[0];
-  const pixel = state.details.pixel ?? 0.0125;
-  return [(xy[0] - low[0]) / pixel, flat.picture.height - (xy[1] - low[1]) / pixel];
-}
-
-function toMetres([px, py]) {
-  const low = state.details.bounds[0];
-  const pixel = state.details.pixel ?? 0.0125;
-  return [low[0] + px * pixel, low[1] + (flat.picture.height - py) * pixel];
-}
-
-function trace(ink, loop) {
-  ink.beginPath();
-  loop.forEach((corner, i) => {
-    const [x, y] = toPixel(corner);
-    if (i) ink.lineTo(x, y); else ink.moveTo(x, y);
-  });
-  ink.closePath();
-}
-
-function tag(ink, words, [x, y], scale) {
-  ink.font = `600 ${13 / scale}px Inter, Segoe UI, sans-serif`;
-  const w = ink.measureText(words).width;
-  const pad = 6 / scale;
-  ink.fillStyle = "rgba(14, 17, 24, 0.88)";
-  ink.beginPath();
-  ink.roundRect(x - w / 2 - pad, y - 18 / scale, w + 2 * pad, 22 / scale, 6 / scale);
-  ink.fill();
-  ink.fillStyle = "#fff";
-  ink.textAlign = "center";
-  ink.fillText(words, x, y - 2 / scale);
-  ink.textAlign = "start";
-}
+const toPixel = (xy) => pixelOf(state.details, flat.picture, xy);
+const toMetres = (p) => metresOf(state.details, flat.picture, p);
+const trace = (ink, loop) => traceOn(ink, loop, state.details, flat.picture);
 
 flat.overlay = (ink, view) => {
   if (!state.details?.bounds || !flat.picture) return;
@@ -476,14 +625,18 @@ flat.overlay = (ink, view) => {
   if (onlyFlown()) {
     ink.beginPath();
     ink.rect(0, 0, flat.picture.width, flat.picture.height);
-    state.area.loop.forEach((corner, i) => {
-      const [x, y] = toPixel(corner);
-      if (i) ink.lineTo(x, y); else ink.moveTo(x, y);
-    });
-    ink.closePath();
+    for (const loop of state.area.loops) {
+      loop.forEach((corner, i) => {
+        const [x, y] = toPixel(corner);
+        if (i) ink.lineTo(x, y); else ink.moveTo(x, y);
+      });
+      ink.closePath();
+    }
     ink.fillStyle = "rgba(11, 13, 18, 0.92)";
     ink.fill("evenodd");
   }
+
+  if (state.form === "walk") return drawWalk(ink, scale);
 
   for (const p of changeLoops()) {
     const on = state.picked?.type === "change" && state.picked.item === p.patch;
@@ -519,6 +672,79 @@ flat.overlay = (ink, view) => {
     tag(ink, state.picked.item.name, toPixel(middleOf(edgeOf(state.picked.item))), scale);
   }
 };
+
+// ---------------------------------------------------------------------------
+// Walk in: what the drone saw, from where it stood
+
+function drawWalk(ink, scale) {
+  if (!eyes.count) return;
+  ink.fillStyle = "rgba(86, 182, 255, 0.55)";
+  const r = 2.2 / scale;
+  for (let i = 0; i < eyes.count; i += 2) {
+    const [x, y] = toPixel([eyes.eye[i * 3], eyes.eye[i * 3 + 1]]);
+    ink.fillRect(x - r, y - r, 2 * r, 2 * r);
+  }
+
+  const at = state.walkAt;
+  if (at == null) return;
+  const [x, y] = toPixel([eyes.eye[at * 3], eyes.eye[at * 3 + 1]]);
+  const way = Math.atan2(eyes.look[at * 3 + 1], eyes.look[at * 3]);
+  const reach = 1.6 / (state.details.pixel ?? 0.0125);
+
+  // What the camera took in: a fan the way it looked.
+  ink.fillStyle = "rgba(255, 196, 92, 0.28)";
+  ink.beginPath();
+  ink.moveTo(x, y);
+  ink.arc(x, y, reach, -way - 0.5, -way + 0.5);
+  ink.closePath();
+  ink.fill();
+  ink.fillStyle = "#ffc45c";
+  ink.beginPath();
+  ink.arc(x, y, 7 / scale, 0, Math.PI * 2);
+  ink.fill();
+  ink.strokeStyle = "#111";
+  ink.lineWidth = 2 / scale;
+  ink.stroke();
+}
+
+function showWalk() {
+  const at = state.walkAt;
+  const pic = $("#walkPic");
+  if (at == null || !eyes.count) {
+    pic.removeAttribute("src");
+    $("#walkNote").textContent = eyes.count ? `${eyes.count.toLocaleString()} pictures` : "No pictures were kept for this scan.";
+    return;
+  }
+  const shot = eyes.tell(at);
+  pic.src = shot.url;
+  const where = roomAt([eyes.eye[at * 3], eyes.eye[at * 3 + 1]]);
+  $("#walkNote").textContent = `${where ? `${where} · ` : ""}${shot.height.toFixed(1)} m up · picture ${at + 1} of ${eyes.count.toLocaleString()}`;
+}
+
+function walkTo(index) {
+  if (index == null) return;
+  state.walkAt = index;
+  showWalk();
+  flat.paint();
+}
+
+function walkStep(way) {
+  const at = state.walkAt;
+  if (at == null) return;
+  if (way === "left" || way === "right") return walkTo(eyes.spin(at, way === "left" ? "back" : "on"));
+  const turning = eyes.lifted(at);
+  walkTo(turning ? eyes.spin(at, way) : eyes.step(at, way));
+}
+
+$("#walkBack").addEventListener("click", () => walkStep("back"));
+$("#walkOn").addEventListener("click", () => walkStep("on"));
+$("#walkLeft").addEventListener("click", () => walkStep("left"));
+$("#walkRight").addEventListener("click", () => walkStep("right"));
+addEventListener("keydown", (event) => {
+  if (state.page !== "env" || state.form !== "walk" || event.target.closest("input, select")) return;
+  const way = { ArrowLeft: "back", ArrowRight: "on", a: "left", d: "right", A: "left", D: "right" }[event.key];
+  if (way) { event.preventDefault(); walkStep(way); }
+});
 
 // ---------------------------------------------------------------------------
 // Picking: an object, a room, a change -- the view goes to it, a card says what it is
@@ -566,7 +792,7 @@ function focusOn({ type, item }) {
 
 function showCard() {
   const p = state.picked;
-  $("#card").classList.toggle("hidden", !p);
+  $("#card").classList.toggle("hidden", !p || state.form === "walk");
   if (!p) return;
 
   const row = (k, v) => (v ? `<dt>${k}</dt><dd>${escape(v)}</dd>` : "");
@@ -644,6 +870,7 @@ function search(query, open = true) {
   }));
   box.querySelectorAll("[data-pick]").forEach((b) => b.addEventListener("click", () => {
     const [type, n] = b.dataset.pick.split(":");
+    if (state.form === "walk") showForm("plan");
     pick(type, (type === "room" ? rooms : things)[Number(n)]);
     box.classList.add("hidden");
   }));
@@ -687,6 +914,10 @@ function clicked(event, isFlat) {
   if (isFlat) {
     if (!flat.picture) return;
     const spot = toMetres(flat.toPicture(event.clientX, event.clientY));
+    if (state.form === "walk") {
+      const shot = eyes.count ? eyes.best([spot[0], spot[1], 0.5]) : null;
+      return shot && walkTo(shot.index);
+    }
     const thing = shownThings().find((t) => inLoop(t.corners, spot));
     if (thing) return pick("thing", thing);
     const change = changeLoops().find((c) => inLoop(c.loop, spot));
@@ -706,7 +937,7 @@ function clicked(event, isFlat) {
 // ---------------------------------------------------------------------------
 // Controls
 
-document.querySelectorAll("#views [data-form]").forEach((b) => b.addEventListener("click", () => showForm(b.dataset.form)));
+$$("#views [data-form]").forEach((b) => b.addEventListener("click", () => showForm(b.dataset.form)));
 
 $("#zoomIn").addEventListener("click", () => {
   if (FLAT[state.form]) flat.zoom(1.3);
@@ -740,11 +971,17 @@ $("#areaToggle").addEventListener("click", async () => {
   flat.paint();
 });
 
-$("#homePick").addEventListener("change", (event) => openHome(event.target.value));
-addEventListener("resize", () => { size(); drawLive(); });
+addEventListener("resize", () => { size(); drawLive(); drawLiveMap(); if (wiz.flat) wiz.size(); });
+
+$("#emptyScan").addEventListener("click", () => go("new-existing"));
+$("#envRescan").addEventListener("click", () => {
+  if (scanJob() && state.running?.alive) return openMission();
+  startWizard("existing", state.home.id);
+  show("new");
+});
 
 // ---------------------------------------------------------------------------
-// Rename
+// Rename a scan, remove it; name and describe an environment
 
 function rename(m) {
   const dialog = $("#renameDialog");
@@ -761,7 +998,6 @@ function rename(m) {
       m.name = name;
       fillList();
       if (state.scan?.id === m.id) $("#scanTitle").textContent = name;
-      fillCompareChoices();
     } catch (error) {
       alert(`Could not rename: ${error.message}`);
     }
@@ -774,18 +1010,40 @@ async function hideScan(m) {
     await api("/api/hide", { house: state.home.id, map: m.id });
     state.home.maps = state.home.maps.filter((x) => x !== m);
     closeCompare(false);
-    await openHome(state.home.id, state.scan?.id === m.id ? null : state.scan?.id);
+    await openEnv(state.home.id, state.scan?.id === m.id ? null : state.scan?.id);
   } catch (error) {
     alert(`Could not remove it: ${error.message}`);
   }
 }
 
+$("#envEdit").addEventListener("click", () => {
+  if (!state.server) return;
+  const dialog = $("#envDialog");
+  $("#envNameIn").value = state.home.name;
+  $("#envAboutIn").value = state.home.about || "";
+  dialog.returnValue = "";
+  dialog.showModal();
+  dialog.onclose = async () => {
+    const name = $("#envNameIn").value.trim();
+    const about = $("#envAboutIn").value.trim();
+    if (dialog.returnValue !== "go" || !name) return;
+    try {
+      await api("/api/envedit", { house: state.home.id, name, about });
+      state.home.name = name;
+      state.home.about = about;
+      $("#envName").textContent = name;
+      $("#envAbout").textContent = about;
+    } catch (error) {
+      alert(`Could not save: ${error.message}`);
+    }
+  };
+});
+
 // ---------------------------------------------------------------------------
 // Compare two scans
 
-function fillCompareChoices() {
-  if (!state.home) return;
-  const maps = newestFirst(state.home);
+function fillCompareChoices(home) {
+  const maps = newestFirst(home);
   const options = maps.map((m) => `<option value="${m.id}">${escape(nameOf(m))} — ${when(m)}</option>`).join("");
   $("#cmpBase").innerHTML = options;
   $("#cmpOther").innerHTML = options;
@@ -802,16 +1060,31 @@ $("#cmpLeast").addEventListener("click", (event) => {
   $("#cmpLeast").querySelectorAll("button").forEach((x) => x.classList.toggle("on", x === b));
 });
 
-$("#compareOpen").addEventListener("click", () => {
-  fillCompareChoices();
+function openCompareDialog(home, pickEnv) {
+  const able = scanned().filter((h) => h.maps.length >= 2);
+  $("#cmpEnvField").classList.toggle("hidden", !pickEnv);
+  $("#cmpEnv").innerHTML = able.map((h) => `<option value="${h.id}">${escape(h.name)}</option>`).join("");
+  $("#cmpEnv").value = home.id;
+  fillCompareChoices(home);
   $("#cmpError").classList.add("hidden");
   $("#compareDialog").showModal();
-});
+}
+
+function openCompareFromMenu() {
+  const able = scanned().filter((h) => h.maps.length >= 2);
+  if (!able.length) return alert("Comparing needs an environment with at least two scans.");
+  const home = able.find((h) => h.id === state.home?.id) || able[0];
+  openCompareDialog(home, true);
+}
+
+$("#cmpEnv").addEventListener("change", () => fillCompareChoices(homeOf($("#cmpEnv").value)));
+$("#compareOpen").addEventListener("click", () => openCompareDialog(state.home, false));
 
 $("#cmpGo").addEventListener("click", async (event) => {
   event.preventDefault();
-  const base = state.home.maps.find((m) => m.id === $("#cmpBase").value);
-  const other = state.home.maps.find((m) => m.id === $("#cmpOther").value);
+  const home = $("#cmpEnvField").classList.contains("hidden") ? state.home : homeOf($("#cmpEnv").value);
+  const base = home.maps.find((m) => m.id === $("#cmpBase").value);
+  const other = home.maps.find((m) => m.id === $("#cmpOther").value);
   const error = $("#cmpError");
 
   if (base.id === other.id) {
@@ -824,9 +1097,14 @@ $("#cmpGo").addEventListener("click", async (event) => {
   $("#cmpGo").textContent = "Comparing…";
 
   try {
-    const got = await api("/api/compare", { house: state.home.id, a: base.id, b: other.id, least });
+    const got = await api("/api/compare", { house: home.id, a: base.id, b: other.id, least });
     const data = await (await fetch(`data/${got.folder}/compare.json?${Date.now()}`)).json();
     $("#compareDialog").close();
+    if (state.page !== "env" || state.home?.id !== home.id) {
+      show("env");
+      await openEnv(home.id, other.id);
+    }
+    if (state.form === "walk") state.form = "plan";
     await startCompare({ data, base, other, showing: "other" });
   } catch (failure) {
     error.textContent = state.server ? `Could not compare: ${failure.message}`
@@ -899,100 +1177,412 @@ $("#beforeAfter").addEventListener("click", (event) => {
 $("#compareClose").addEventListener("click", () => closeCompare());
 
 // ---------------------------------------------------------------------------
-// A new scan
+// New scan: where (new or existing), what (all, rooms, a region, an object,
+// an earlier area), and what the drone should do
 
-async function roomsToScan() {
-  // The rooms the drone knows, from the newest map of this home.
-  const newest = newestFirst(state.home)[0];
-  if (!newest) return { base: null, rooms: [] };
-  const details = await (await fetch(`data/${newest.folder}/map.json`)).json();
-  return { base: newest, rooms: (details.rooms || []).filter((r) => r.name).map((r) => r.name) };
+const wiz = {
+  kind: null,            // "fresh" | "existing"
+  home: null,
+  base: null,            // the newest scan: its map is the one picked on
+  details: null,
+  things: [],
+  picture: null,
+  mode: "all",
+  rooms: new Set(),
+  region: null,          // [[x, y] x 4], in the base map's metres
+  spot: null,            // {loop, label, xy}
+  again: null,           // an earlier part scan's id
+  named: false,          // the person typed a name of their own
+  flat: null,
+  drawing: null,
+};
+
+function setCrumbs(at) {
+  const order = ["where", "what", "go"];
+  $$("#crumbs li").forEach((li) => {
+    const i = order.indexOf(li.dataset.crumb);
+    li.className = i < order.indexOf(at) ? "past" : i === order.indexOf(at) ? "on" : "";
+  });
 }
 
-// Has the dock been moved (in the Simulator) since this scan was flown? A
-// room is laid into the scan it came from, so it needs the same dock.
-function dockMoved(scan) {
-  const now = state.docks?.[state.home.id];
-  if (!now || !scan) return false;
-  if (scan.dock) {
-    const turn = Math.abs(Math.atan2(Math.sin(now.heading - scan.dock.heading), Math.cos(now.heading - scan.dock.heading)));
-    return Math.hypot(now.xy[0] - scan.dock.xy[0], now.xy[1] - scan.dock.xy[1]) > 0.05 || turn > 0.03;
+function wizStep(step) {
+  for (const s of ["Where", "Fresh", "Pick", "Area"]) $(`#step${s}`).classList.toggle("hidden", s !== step);
+  setCrumbs(step === "Where" || step === "Pick" ? "where" : "what");
+  $("#page-new").scrollTop = 0;
+  if (step === "Area") requestAnimationFrame(() => wiz.size?.());
+}
+
+function startWizard(kind, homeId) {
+  wiz.kind = kind;
+  if (!state.server) {
+    wizStep("Where");
+    $("#newSub").textContent = "Scanning needs the DELTA server (web/serve.py).";
+    return;
   }
-  return !!now.placed && now.placed > scan.when;
+  $("#newSub").textContent = "The drone takes off from its dock, scans and comes back by itself.";
+  if (kind === "fresh") return openFresh();
+  if (kind === "existing" && homeId && homeOf(homeId)?.maps.length) return openArea(homeOf(homeId));
+  if (kind === "existing") return openPick();
+  wizStep("Where");
 }
 
-async function openNewScan() {
-  if (!state.server) return;
-  const dialog = $("#newDialog");
-  $("#newError").classList.add("hidden");
-  $("#newName").value = "";
-  dialog.querySelector('[value="house"]').checked = true;
-  $("#roomField").classList.add("hidden");
+$("#pickFresh").addEventListener("click", () => openFresh());
+$("#pickExisting").addEventListener("click", () => openPick());
+$$("[data-back]").forEach((b) => b.addEventListener("click", () => {
+  if (b.dataset.back === "pick" && scanned().length) openPick();
+  else wizStep("Where");
+}));
 
-  // A home never scanned: the drone knows nothing of it, not even its rooms.
-  const { base, rooms } = await roomsToScan();
-  const fresh = !base;
-  const moved = dockMoved(base);
-  dialog.dataset.base = base?.id || "";
-  $("#newRoom").innerHTML = rooms.map((r) => `<option>${escape(r)}</option>`).join("");
-  dialog.querySelector('[value="room"]').disabled = fresh || moved || !rooms.length;
-  $("#roomChoice").classList.toggle("off", fresh || moved || !rooms.length);
-  $("#roomWhy").textContent = fresh ? "After the first scan" : moved ? "The dock was moved" : "About 15 minutes";
-  $("#newIntro").textContent = fresh
-    ? "A new home: the drone has never been here, so it flies through all of it and finds the rooms itself."
-    : moved ? "The dock was moved since the last scan, so this scan covers the whole home."
-    : "The drone takes off from its dock, scans and comes back by itself.";
-  dialog.showModal();
+function taskChoices(box, objectsField, objectsBox) {
+  box.innerHTML = TASKS.map(([v, words, small], i) => `<label class="choice"><input type="radio" name="${box.id}" value="${v}"`
+    + `${i ? "" : " checked"}><span><b>${words}</b><small>${small}</small></span></label>`).join("");
+  objectsBox.innerHTML = T.KINDS.map((k) => `<button type="button" class="objectChip" data-kind="${k}">`
+    + `<i style="background:${T.css(T.COLOURS[k])}"></i>${MANY[k]}</button>`).join("");
+  objectsField.classList.add("hidden");
+  box.onchange = () => objectsField.classList.toggle("hidden", box.querySelector("input:checked").value === "map");
+  objectsBox.onclick = (event) => event.target.closest(".objectChip")?.classList.toggle("on");
 }
 
-$("#newScan").addEventListener("click", openNewScan);
-$("#emptyScan").addEventListener("click", openNewScan);
+function taskOf(box, objectsBox, error) {
+  const task = box.querySelector("input:checked").value;
+  const looking = [...objectsBox.querySelectorAll(".objectChip.on")].map((b) => b.dataset.kind);
+  if (task !== "map" && !looking.length) {
+    error.textContent = "Pick at least one object to search for.";
+    error.classList.remove("hidden");
+    return null;
+  }
+  return task === "map" ? [] : looking;
+}
 
-$("#newForm").addEventListener("change", () => {
-  const room = $("#newForm").querySelector('[name="scope"]:checked').value === "room";
-  $("#roomField").classList.toggle("hidden", !room);
+// A new environment
+
+async function openFresh() {
+  wiz.kind = "fresh";
+  $("#freshName").value = "";
+  $("#freshAbout").value = "";
+  $("#freshError").classList.add("hidden");
+  taskChoices($("#freshTask"), $("#freshObjectsField"), $("#freshObjects"));
+  wizStep("Fresh");
+  $("#freshName").focus();
+
+  // Where the drone can be put down: a house in the Simulator never
+  // scanned, or any of HSSD's not added yet.
+  const select = $("#freshPlace");
+  select.innerHTML = "<option>Loading the places…</option>";
+  const empty = state.homes.filter((h) => !h.maps.length);
+  let scenes = [];
+  try { scenes = (await api("/api/catalogue")).scenes; } catch { /* only the empty ones */ }
+  select.innerHTML = (empty.length ? `<optgroup label="Set up in the Simulator">${empty.map((h) =>
+      `<option value="${h.scene}">${escape(h.name)}</option>`).join("")}</optgroup>` : "")
+    + `<optgroup label="Other houses (HSSD)">${scenes.map((s) => `<option value="${s}">House ${s}</option>`).join("")}</optgroup>`;
+}
+
+$("#stepFresh").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const error = $("#freshError");
+  error.classList.add("hidden");
+  const name = $("#freshName").value.trim();
+  if (!name) {
+    error.textContent = "Give the environment a name.";
+    error.classList.remove("hidden");
+    return $("#freshName").focus();
+  }
+  const looking = taskOf($("#freshTask"), $("#freshObjects"), error);
+  if (!looking) return;
+
+  $("#freshGo").disabled = true;
+  try {
+    const got = await api("/api/newenv", { name, about: $("#freshAbout").value.trim(), scene: $("#freshPlace").value, looking });
+    beginMission({ name: "First scan", what: `${name} · new environment`, house: got.house, looking, fresh: true });
+  } catch (failure) {
+    error.textContent = busyWords(failure);
+    error.classList.remove("hidden");
+  }
+  $("#freshGo").disabled = false;
 });
 
-$("#newGo").addEventListener("click", async (event) => {
-  event.preventDefault();
-  const dialog = $("#newDialog");
-  const name = $("#newName").value.trim();
-  const scope = dialog.querySelector('[name="scope"]:checked').value;
-  const error = $("#newError");
+function busyWords(failure) {
+  return /already|DELTA run/.test(failure.message)
+    ? "The drone is busy right now. Try again when it is back on its dock." : `Could not start: ${failure.message}`;
+}
 
-  if (!name) {
-    $("#newName").focus();
-    error.textContent = "Give the scan a name.";
+// An existing environment
+
+function openPick() {
+  wiz.kind = "existing";
+  const box = $("#pickEnvs");
+  box.innerHTML = "";
+  scanned().forEach((home) => box.appendChild(envCard(home, (h) => openArea(h))));
+  if (!scanned().length) box.innerHTML = '<div class="emptyCard">No environments yet: create a new one first.</div>';
+  wizStep("Pick");
+}
+
+async function openArea(home) {
+  wiz.kind = "existing";
+  wiz.home = home;
+  wiz.base = newestFirst(home)[0];
+  wiz.rooms = new Set();
+  wiz.region = wiz.spot = wiz.again = null;
+  wiz.named = false;
+  $("#areaEnvName").textContent = `Where in ${home.name}?`;
+  $("#areaError").classList.add("hidden");
+  taskChoices($("#areaTask"), $("#areaObjectsField"), $("#areaObjects"));
+  wizStep("Area");
+
+  // Only the whole home if the dock moved: a part is laid into the old map.
+  const moved = dockMoved(home, wiz.base);
+  $("#dockNote").classList.toggle("hidden", !moved);
+  $$("#areaModes .mode").forEach((label) => {
+    const v = label.querySelector("input").value;
+    const earlier = home.maps.some((m) => loopsOf(m));
+    label.classList.toggle("off", v !== "all" && (moved || (v === "again" && !earlier)));
+  });
+  $("#areaModes").querySelector('[value="all"]').checked = true;
+  wiz.mode = "all";
+
+  const [details, things] = await Promise.all([
+    fetch(`data/${wiz.base.folder}/map.json`).then((a) => a.json()),
+    fetch(`data/${wiz.base.folder}/things.json`).then((a) => (a.ok ? a.json() : { things: [] })).catch(() => ({ things: [] })),
+  ]);
+  wiz.details = details;
+  wiz.rooms_ = (details.rooms || []).filter((r) => r.name && edgeOf(r)?.length >= 3);
+  const counts = {};
+  wiz.things = (things.things || []).slice().sort((a, b) => a.kind.localeCompare(b.kind) || a.xy[0] - b.xy[0])
+    .map((t) => {
+      counts[t.kind] = (counts[t.kind] || 0) + 1;
+      return { ...t, label: `${ONE[t.kind] || t.kind} ${counts[t.kind]}` };
+    });
+
+  if (!wiz.flat) makeAreaMap();
+  await wiz.flat.show(`data/${wiz.base.folder}/5_floor_plan.png`).catch(() => {});
+  wiz.size();
+  wiz.flat.fit();
+  areaMode("all");
+}
+
+function makeAreaMap() {
+  const canvas = $("#areaMap");
+  wiz.flat = new Flat(canvas);
+  wiz.size = () => {
+    const ratio = Math.min(devicePixelRatio || 1, 2);
+    const wide = Math.round(canvas.clientWidth * ratio);
+    const tall = Math.round(canvas.clientHeight * ratio);
+    if (wide && tall && (canvas.width !== wide || canvas.height !== tall)) {
+      canvas.width = wide;
+      canvas.height = tall;
+      wiz.flat.fit();
+    } else wiz.flat.paint();
+  };
+  wiz.flat.overlay = drawArea;
+  const at = (event) => metresOf(wiz.details, wiz.flat.picture, wiz.flat.toPicture(event.clientX, event.clientY));
+  let down = null;
+
+  canvas.addEventListener("pointerdown", (event) => {
+    down = [event.clientX, event.clientY];
+    if (wiz.mode === "region" && wiz.flat.picture) wiz.drawing = [at(event), at(event)];
+  });
+  canvas.addEventListener("pointermove", (event) => {
+    if (wiz.drawing) {
+      wiz.drawing[1] = at(event);
+      wiz.flat.paint();
+    }
+  });
+  canvas.addEventListener("pointerup", (event) => {
+    if (wiz.drawing) {
+      const [[x0, y0], [x1, y1]] = wiz.drawing;
+      wiz.drawing = null;
+      if (Math.abs(x1 - x0) > 0.8 && Math.abs(y1 - y0) > 0.8) {
+        wiz.region = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
+      }
+      areaChanged();
+      return;
+    }
+    if (!down || Math.hypot(event.clientX - down[0], event.clientY - down[1]) > 5 || !wiz.flat.picture) return;
+    const spot = at(event);
+    if (wiz.mode === "rooms") {
+      const room = wiz.rooms_.find((r) => inLoop(edgeOf(r), spot));
+      if (room) wiz.rooms.has(room.name) ? wiz.rooms.delete(room.name) : wiz.rooms.add(room.name);
+      areaChanged();
+    } else if (wiz.mode === "inspect") {
+      const thing = wiz.things.find((t) => inLoop(t.corners, spot));
+      setSpot(thing ? thing.xy : spot, thing ? thing.label : `the spot in ${roomIn(spot) || "the home"}`);
+    }
+  });
+  $("#areaFit").addEventListener("click", () => wiz.flat.fit());
+}
+
+const roomIn = (xy) => wiz.rooms_.find((r) => inLoop(edgeOf(r), xy))?.name || "";
+
+// The space round an object or a spot: a square the drone can look round in.
+function setSpot(xy, label) {
+  const h = 1.8;
+  wiz.spot = { xy, label, loop: [[xy[0] - h, xy[1] - h], [xy[0] + h, xy[1] - h], [xy[0] + h, xy[1] + h], [xy[0] - h, xy[1] + h]] };
+  const select = $("#spotPick");
+  if (select) select.value = wiz.things.find((t) => t.label === label) ? label : "";
+  areaChanged();
+}
+
+$("#areaModes").addEventListener("change", () => areaMode($("#areaModes").querySelector("input:checked").value));
+
+function areaMode(mode) {
+  wiz.mode = mode;
+  wiz.flat.still = mode === "region";
+  const pickers = $("#areaPickers");
+  pickers.innerHTML = "";
+
+  if (mode === "rooms") {
+    pickers.innerHTML = wiz.rooms_.map((r) => `<button type="button" class="objectChip${wiz.rooms.has(r.name) ? " on" : ""}" `
+      + `data-room="${escape(r.name)}">${escape(r.name)}</button>`).join("");
+    pickers.onclick = (event) => {
+      const b = event.target.closest("[data-room]");
+      if (!b) return;
+      const name = b.dataset.room;
+      wiz.rooms.has(name) ? wiz.rooms.delete(name) : wiz.rooms.add(name);
+      areaChanged();
+    };
+  } else if (mode === "inspect") {
+    pickers.innerHTML = `<select id="spotPick"><option value="">Pick an object…</option>${wiz.things.map((t) =>
+      `<option>${escape(t.label)}</option>`).join("")}</select>`;
+    $("#spotPick").onchange = (event) => {
+      const thing = wiz.things.find((t) => t.label === event.target.value);
+      if (thing) setSpot(thing.xy, thing.label);
+    };
+    if (wiz.spot) $("#spotPick").value = wiz.spot.label;
+  } else if (mode === "again") {
+    const earlier = newestFirst(wiz.home).filter((m) => loopsOf(m));
+    pickers.innerHTML = `<select id="againPick">${earlier.map((m) => `<option value="${m.id}">${escape(nameOf(m))} — ${when(m)}</option>`).join("")}</select>`;
+    wiz.again = wiz.again || earlier[0]?.id || null;
+    $("#againPick").value = wiz.again;
+    $("#againPick").onchange = (event) => { wiz.again = event.target.value; areaChanged(); };
+  }
+  areaChanged();
+}
+
+function areaPrompt() {
+  return { all: "The whole environment will be scanned",
+           rooms: wiz.rooms.size ? `${wiz.rooms.size} room${wiz.rooms.size > 1 ? "s" : ""} picked · click to add or remove` : "Click the rooms to scan",
+           region: wiz.region ? "Drag again to draw a new box" : "Drag a box over the area to scan",
+           inspect: wiz.spot ? `Around ${wiz.spot.label}` : "Click an object or a spot, or pick one below",
+           again: "The same area as that scan" }[wiz.mode];
+}
+
+function areaTitle() {
+  if (wiz.mode === "rooms") return [...wiz.rooms].join(" & ") || "Rooms";
+  if (wiz.mode === "region") return "Drawn area";
+  if (wiz.mode === "inspect") return wiz.spot ? `Around ${wiz.spot.label}` : "Inspect";
+  if (wiz.mode === "again") return nameOf(wiz.home.maps.find((m) => m.id === wiz.again) || {});
+  return "Whole home";
+}
+
+function areaChanged() {
+  $("#areaPrompt").textContent = areaPrompt();
+  if (wiz.mode === "rooms") $$("#areaPickers [data-room]").forEach((b) => b.classList.toggle("on", wiz.rooms.has(b.dataset.room)));
+  if (!wiz.named) $("#areaName").value = areaTitle();
+  $("#areaError").classList.add("hidden");
+  wiz.flat?.paint();
+}
+
+$("#areaName").addEventListener("input", () => { wiz.named = !!$("#areaName").value.trim(); });
+
+function drawArea(ink, view) {
+  const d = wiz.details;
+  const pic = wiz.flat.picture;
+  if (!d || !pic) return;
+  const s = view.scale;
+  const outline = (loop, fill, stroke, width, dash) => {
+    traceOn(ink, loop, d, pic);
+    if (fill) { ink.fillStyle = fill; ink.fill(); }
+    ink.setLineDash(dash ? [8 / s, 6 / s] : []);
+    ink.strokeStyle = stroke;
+    ink.lineWidth = width / s;
+    ink.stroke();
+    ink.setLineDash([]);
+  };
+
+  if (wiz.mode === "all") {
+    for (const r of wiz.rooms_) outline(edgeOf(r), "rgba(91, 140, 255, 0.10)", "rgba(91, 140, 255, 0.55)", 1.5);
+  }
+
+  if (wiz.mode === "rooms") {
+    for (const r of wiz.rooms_) {
+      const on = wiz.rooms.has(r.name);
+      outline(edgeOf(r), on ? "rgba(91, 140, 255, 0.38)" : "rgba(255, 255, 255, 0.04)",
+              on ? "#5b8cff" : "rgba(255, 255, 255, 0.35)", on ? 3 : 1.2);
+    }
+  }
+
+  const box = wiz.drawing ? (([[x0, y0], [x1, y1]]) => [[x0, y0], [x1, y0], [x1, y1], [x0, y1]])(wiz.drawing) : null;
+  if (wiz.mode === "region" && (box || wiz.region)) outline(box || wiz.region, "rgba(91, 140, 255, 0.28)", "#5b8cff", 3, !!box);
+
+  if (wiz.mode === "inspect") {
+    for (const t of wiz.things) {
+      traceOn(ink, t.corners, d, pic);
+      ink.strokeStyle = T.css(T.COLOURS[t.kind] || [255, 255, 255]);
+      ink.lineWidth = 2 / s;
+      ink.stroke();
+    }
+    if (wiz.spot) {
+      outline(wiz.spot.loop, "rgba(91, 140, 255, 0.22)", "#5b8cff", 2.5, true);
+      tag(ink, wiz.spot.label, pixelOf(d, pic, [wiz.spot.xy[0], wiz.spot.loop[2][1]]), s);
+    }
+  }
+
+  if (wiz.mode === "again") {
+    const earlier = wiz.home.maps.find((m) => m.id === wiz.again);
+    for (const loop of loopsOf(earlier || {}) || []) outline(loop, "rgba(91, 140, 255, 0.28)", "#5b8cff", 3);
+  }
+}
+
+// The area asked for, as /api/remap takes it (tools/lab_jobs.py area_loops).
+function areaAsk() {
+  if (wiz.mode === "rooms") return wiz.rooms.size ? { rooms: [...wiz.rooms] } : "Click at least one room on the map.";
+  if (wiz.mode === "region") return wiz.region ? { loops: [wiz.region], name: "Drawn area" } : "Drag a box over the area on the map.";
+  if (wiz.mode === "inspect") return wiz.spot ? { loops: [wiz.spot.loop], name: `Around ${wiz.spot.label}` } : "Pick an object, or click a spot on the map.";
+  if (wiz.mode === "again") return wiz.again ? { again: wiz.again } : "Pick an earlier scan.";
+  return null;
+}
+
+$("#areaGo").addEventListener("click", async () => {
+  const error = $("#areaError");
+  error.classList.add("hidden");
+  const ask = areaAsk();
+  if (typeof ask === "string") {
+    error.textContent = ask;
     error.classList.remove("hidden");
     return;
   }
+  const looking = taskOf($("#areaTask"), $("#areaObjects"), error);
+  if (!looking) return;
+  const name = $("#areaName").value.trim() || areaTitle();
+  const home = wiz.home;
 
+  $("#areaGo").disabled = true;
   try {
-    await api("/api/remap", { house: state.home.id, scope, name,
-                              ...(scope === "room" ? { base: dialog.dataset.base, room: $("#newRoom").value } : {}) });
-    dialog.close();
-    Object.assign(live, { stage: "prepare", failed: false, cancelled: false, finishing: false, message: "",
-                          frame: null, picture: null, lidar: null, name });
-    live.what = scope === "room" ? `${$("#newRoom").value} · ${state.home.name}` : `Whole home · ${state.home.name}`;
-    await poll();
-    openLive();
+    await api("/api/remap", ask ? { house: home.id, scope: "area", base: wiz.base.id, area: ask, name, looking }
+                                : { house: home.id, scope: "house", name, looking });
+    const loops = ask?.loops || (ask?.rooms ? wiz.rooms_.filter((r) => wiz.rooms.has(r.name)).map(edgeOf)
+      : ask?.again ? loopsOf(home.maps.find((m) => m.id === ask.again)) : null);
+    beginMission({ name, what: `${ask ? areaTitle() : "Entire environment"} · ${home.name}`, house: home.id,
+                   looking, loops, base: wiz.base });
   } catch (failure) {
-    error.textContent = /already|DELTA run/.test(failure.message)
-      ? "The drone is busy right now. Try again when it is back on its dock." : `Could not start: ${failure.message}`;
+    error.textContent = busyWords(failure);
     error.classList.remove("hidden");
   }
+  $("#areaGo").disabled = false;
 });
 
 // ---------------------------------------------------------------------------
-// Watching a scan: the drone's own camera, its laser all round, and how far along it is
+// The mission: the drone's own view, where it is, and what it is doing
 
-const STAGE = { starting: "prepare", route: "prepare", fly: "fly", depth: "build", export: "build", set: "build",
-                train: "build", web: "build", greydep: "build", objects: "objects", splice: "maps", maps: "maps",
-                tidy: "maps", done: "done" };
+const STAGE = { starting: "prepare", route: "prepare", plan: "prepare", objects_lab: "prepare", photos: "prepare",
+                fly: "fly", depth: "build", export: "build", set: "build", train: "build", web: "build",
+                greydep: "build", objects: "objects", splice: "maps", maps: "maps", tidy: "maps", done: "done" };
 const ORDER = ["prepare", "fly", "build", "objects", "maps", "done"];
 
 const live = { open: false, name: "", what: "", stage: "prepare", frame: null, picture: null, lidar: null,
-               timer: null, since: null };
+               timer: null, since: null, facts: null, mapPic: null, mapStamp: null, trail: [], seen: null,
+               base: null, baseDetails: null, basePic: null, loops: null, looking: [], paused: false,
+               asked: null, found: null };
 
 function scanJob() {
   const r = state.running;
@@ -1004,27 +1594,38 @@ function noteRunning(got) {
   const job = scanJob();
   const going = !!(got.running?.alive && job);
   const busy = got.running?.alive || got.elsewhere?.length > 0;
+  if (got.docks) state.docks = got.docks;
 
-  $("#newScan").disabled = !state.server || busy;
-  $("#newScan").title = busy && !going ? "The drone is busy right now" : "";
-  $("#liveCard").classList.toggle("hidden", !going || live.open);
+  // The menu's line about the drone.
+  const stage = job ? STAGE[job.step] : null;
+  $("#droneStatus").textContent = !state.server ? "Viewing only (no server)"
+    : going ? (stage === "fly" ? (live.paused ? "Drone paused" : "Drone scanning") : stage === "prepare" ? "Getting ready" : "Making the map")
+    : busy ? "Simulator in use" : "Drone on its dock";
+  $("#droneDot").className = "dot" + (going || busy ? " busy" : "");
+
+  $("#liveCard").classList.toggle("hidden", !going || state.page === "mission");
+  $("#dashMission").classList.toggle("hidden", !going);
 
   if (!job) return;
 
-  if (got.docks) state.docks = got.docks;
   const ended = job.state === "failed" || job.state === "cancelled";
-  const stage = ended ? live.stage : (STAGE[job.step] || live.stage);
-  live.stage = job.state === "done" ? "done" : stage;
+  const now = ended ? live.stage : (STAGE[job.step] || live.stage);
+  live.stage = job.state === "done" ? "done" : now;
   live.failed = ended;
   live.cancelled = job.state === "cancelled";
   live.message = job.message || "";
   live.finishing = live.finishing || !!job.lines?.some((line) => line.startsWith("finished early"));
   live.since = got.running.since;
   live.house = job.house;
-  if (!live.name) live.name = job.room || "Whole home";
+  live.job = job;
+  if (!live.name) live.name = job.room || "Scan";
+  if (!live.looking?.length && job.looking) live.looking = job.looking;
 
+  const words = $(`#steps [data-stage="${live.stage}"] b`)?.textContent || "Scanning";
   $("#liveCardName").textContent = live.name;
-  $("#liveCardStep").textContent = $(`#steps [data-stage="${live.stage}"] b`)?.textContent || "Scanning";
+  $("#liveCardStep").textContent = words;
+  $("#dashMissionName").textContent = `${live.name} — ${homeOf(job.house)?.name || ""}`;
+  $("#dashMissionStep").textContent = words;
 
   // A scan that just finished: its map joins the list.
   if (job.state === "done" && state.seenJob !== job.job + ":done") {
@@ -1032,47 +1633,86 @@ function noteRunning(got) {
     if (got.houses) refreshHomes(got.houses.houses);
   }
 
-  if (live.open) showLive();
+  if (state.page === "mission") showLive();
 }
 
-async function refreshHomes(homes) {
+function refreshHomes(homes) {
   state.homes = homes;
-  state.home = homes.find((h) => h.id === state.home?.id) || state.home;
-  if (state.home) {
+  if (state.home) state.home = homeOf(state.home.id) || state.home;
+  if (state.page === "dash") renderDash();
+  if (state.page === "envs") renderEnvs();
+  if (state.page === "env" && state.home) {
     fillList();
     $("#compareOpen").disabled = state.home.maps.length < 2;
     $("#empty").classList.toggle("hidden", state.home.maps.length > 0);
-    if (!state.scan && state.home.maps.length) openHome(state.home.id);
+    if (!state.scan && state.home.maps.length) openEnv(state.home.id);
   }
+  if (state.page === "mission" && live.stage === "done") showFound();
 }
 
 async function poll() {
   if (!state.server) return;
   try {
-    noteRunning(await api("/api/state"));
+    const got = await api("/api/state");
+    if (got.houses && JSON.stringify(got.houses.houses.map((h) => [h.id, h.name, h.maps.length]))
+        !== JSON.stringify(state.homes.map((h) => [h.id, h.name, h.maps.length]))) refreshHomes(got.houses.houses);
+    noteRunning(got);
   } catch { /* the server went away; try again next time */ }
 }
 
-function openLive() {
+// A scan just asked for: the mission page, fresh.
+async function beginMission({ name, what, house, looking, loops = null, base = null, fresh = false }) {
+  Object.assign(live, { stage: "prepare", failed: false, cancelled: false, finishing: false, message: "",
+                        frame: null, picture: null, lidar: null, facts: null, mapPic: null, mapStamp: null,
+                        trail: [], seen: null, name, what, looking: looking || [], loops, paused: false,
+                        asked: null, found: null, fresh });
+  live.base = fresh ? null : base;
+  await poll();
+  openMission();
+}
+
+async function openMission() {
+  show("mission");
   live.open = true;
-  $("#livePage").classList.remove("hidden");
   $("#liveCard").classList.add("hidden");
+  const job = scanJob();
+
+  // The map it is shown on: the environment's newest scan, if the drone
+  // starts from the same dock (its own frame then lies on that map);
+  // otherwise -- a new place, or the dock moved -- the map it is making.
+  const home = homeOf(job?.house || live.house);
+  if (!live.base && home && !live.fresh) {
+    // Opened again later (a reload): the newest scan from before this one.
+    const local = (t) => new Date(t * 1000 - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 19);
+    live.base = newestFirst(home).find((m) => !job?.started || m.when < local(job.started)) || null;
+  }
+  if (live.base && home && dockMoved(home, live.base)) live.base = null;
+  live.baseDetails = live.basePic = null;
+  if (live.base) {
+    try {
+      live.baseDetails = await (await fetch(`data/${live.base.folder}/map.json`)).json();
+      const picture = new Image();
+      picture.src = `data/${live.base.folder}/5_floor_plan.png`;
+      await picture.decode();
+      live.basePic = picture;
+    } catch { live.baseDetails = null; }
+  }
+  if (!live.what && home) live.what = home.name;
+
   showLive();
   clearInterval(live.timer);
   live.timer = setInterval(tickLive, 1000);
   tickLive();
 }
 
-function closeLive() {
+function stopMission() {
   live.open = false;
   clearInterval(live.timer);
-  $("#livePage").classList.add("hidden");
-  poll();
 }
 
 function showLive() {
   $("#liveName").textContent = live.name;
-  $("#liveWhat").textContent = live.what || (live.house ? state.homes.find((h) => h.id === live.house)?.name : "");
+  $("#liveWhat").textContent = live.what || (live.house ? homeOf(live.house)?.name : "");
   const now = ORDER.indexOf(live.stage);
 
   $("#steps").querySelectorAll("li").forEach((li, i) => {
@@ -1082,47 +1722,272 @@ function showLive() {
   const done = live.stage === "done";
   const alive = state.running?.alive && !live.failed;
   const flying = alive && live.stage === "fly";
-  $("#liveTag").textContent = done ? "READY" : live.cancelled ? "CANCELLED" : live.failed ? "STOPPED" : "LIVE";
-  $("#liveTag").parentElement.classList.toggle("done", done);
-  $("#liveStop").textContent = done ? "Open scan" : live.finishing ? "Coming home…" : "Finish now";
-  $("#liveStop").disabled = !done && live.finishing;
-  $("#liveStop").classList.toggle("hidden", !done && !flying);
+  const held = flying && live.paused;
+  $("#liveTag").textContent = done ? "READY" : live.cancelled ? "CANCELLED" : live.failed ? "STOPPED" : held ? "PAUSED" : "LIVE";
+  $("#liveTagBox").classList.toggle("done", done);
+  $("#liveTagBox").classList.toggle("held", held);
+
+  $("#livePause").classList.toggle("hidden", !flying || live.finishing);
+  $("#livePause").querySelector("span").textContent = live.paused ? "Resume" : "Pause";
+  $("#livePause").querySelector("svg").innerHTML = live.paused
+    ? '<path d="M7 5v14l12-7Z" fill="currentColor"/>'
+    : '<path d="M8 5v14M16 5v14" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/>';
+  $("#liveHome").classList.toggle("hidden", !flying);
+  $("#liveHome").disabled = live.finishing;
+  $("#liveHome").querySelector("span").textContent = live.finishing ? "Coming home…" : "Return home";
   $("#liveCancel").classList.toggle("hidden", done || !alive);
+  $("#liveOpen").classList.toggle("hidden", !done);
   $("#liveClock").classList.toggle("hidden", done || live.failed);
 
   const note = live.failed ? (live.message || "The scan stopped before it finished.")
-    : done ? "Your scan is ready."
+    : done ? "Your map is ready."
     : live.stage === "prepare" ? "Getting ready to take off…"
-    : live.stage === "fly" ? (live.finishing ? "Coming home to the dock.\nThe map will be made from what it saw."
-                              : live.picture ? "" : "Taking off…")
+    : live.stage === "fly" ? (live.finishing ? "" : live.picture ? "" : "Taking off…")
     : "The drone is back on its dock.\nNow building your map — you can leave this page, it keeps going.";
   $("#camNote").textContent = note;
   $("#camNote").style.whiteSpace = "pre-line";
+  $("#doing").innerHTML = doingWords();
+  showLookingFor();
+}
+
+// What the drone is doing, in plain words.
+function doingWords() {
+  const label = live.facts?.map?.label || "";
+  const stop = label.match(/scan (\d+)/);
+  if (live.failed) return live.cancelled ? "Cancelled" : "Stopped";
+  if (live.stage === "done") return "Done<small>The new map is in your scans.</small>";
+  if (live.stage === "prepare") return "Getting ready<small>Planning where to fly.</small>";
+  if (live.stage === "build") return "Building the 3D map<small>From every picture it took.</small>";
+  if (live.stage === "objects") return "Finding objects<small>Furniture, doors and more.</small>";
+  if (live.stage === "maps") return "Making the maps<small>Photo, floor plan, objects.</small>";
+  if (live.paused) return "Paused<small>Holding where it is. Press Resume to go on.</small>";
+  if (live.finishing || /home|finish/.test(label)) return "Flying home<small>Back to the dock; the map is made from what it saw.</small>";
+  if (/make sure/.test(label)) return "Checking it saw everything<small>Looking again where the map is unsure.</small>";
+  if (stop) return `Scanning spot ${stop[1]}<small>${/drive/.test(label) ? "Flying there" : "Looking all round"}.</small>`;
+  return live.facts?.map ? "Taking off<small>Rising to scanning height.</small>" : "Starting the drone<small>Its cameras and map are waking up.</small>";
+}
+
+function showLookingFor() {
+  const box = $("#lookingFor");
+  box.classList.toggle("hidden", !live.looking?.length);
+  if (!live.looking?.length) return;
+  box.innerHTML = "<b>Searching for</b>" + live.looking.map((k) => {
+    const n = live.found ? live.found[k] || 0 : null;
+    return `<span><i style="background:${T.css(T.COLOURS[k])}"></i>${MANY[k]}${n === null ? "" : ` · <b style="display:inline;color:var(--ink)">${n || "none"}</b>`}</span>`;
+  }).join("") + (live.found ? "" : '<div class="dim" style="margin-top:4px;font-size:12px">Marked on the map when it is ready.</div>');
+}
+
+// Once the map is made: how many of each asked-for object it found.
+async function showFound() {
+  const job = scanJob();
+  const home = homeOf(job?.house);
+  const scan = home?.maps.find((m) => m.id === job?.map_id);
+  if (!scan || !live.looking?.length || live.found) return;
+  try {
+    const things = (await (await fetch(`data/${scan.folder}/things.json`)).json()).things;
+    const loops = loopsOf(scan);
+    live.found = {};
+    for (const t of things) {
+      if (loops && !loops.some((loop) => inLoop(loop, t.xy))) continue;
+      live.found[t.kind] = (live.found[t.kind] || 0) + 1;
+    }
+    showLookingFor();
+  } catch { /* no things file */ }
 }
 
 async function tickLive() {
+  if (!live.open) return;
   const since = live.since ? Math.max(0, Date.now() / 1000 - live.since) : 0;
   if (live.stage !== "done" && !live.failed) {
     $("#liveClock").textContent = `${Math.floor(since / 60)}:${String(Math.floor(since % 60)).padStart(2, "0")}`;
   }
 
   if (tickLive.n = (tickLive.n || 0) + 1, tickLive.n % 2 === 0) await poll();
+  if (live.stage === "done") showFound();
 
-  // While it flies, every new picture; after, its last one stays up.
+  // While it flies, every new picture and map; after, the last ones stay up.
   if (live.stage !== "fly" && live.stage !== "prepare" && live.picture) return;
 
   try {
     const facts = await api("/api/live");
-    if (!facts.frame || facts.frame === live.frame) return;
-    live.frame = facts.frame;
-    live.lidar = facts.lidar;
-    const picture = new Image();
-    picture.src = `/api/live.png?f=${facts.frame}`;
-    await picture.decode();
-    live.picture = swapped(picture);
+    live.facts = facts;
+    if (facts.map) {
+      // The flight's own word on whether it is paused (it acts on ours).
+      if (live.asked === null || live.asked === facts.map.paused) {
+        live.paused = !!facts.map.paused;
+        live.asked = null;
+      }
+      noteWhere(facts.map);
+    }
+    if (facts.frame && facts.frame !== live.frame) {
+      live.frame = facts.frame;
+      live.lidar = facts.lidar;
+      const picture = new Image();
+      picture.src = `/api/live.png?f=${facts.frame}`;
+      await picture.decode();
+      live.picture = swapped(picture);
+      drawLive();
+    }
     showLive();
-    drawLive();
   } catch { /* next second */ }
+}
+
+// Where it is now, and its map, as the flight wrote them.
+async function noteWhere(map) {
+  if (map.pose) {
+    const p = toShown([map.pose.x, map.pose.y]);
+    const last = live.trail[live.trail.length - 1];
+    if (!last || Math.hypot(p[0] - last[0], p[1] - last[1]) > 0.05) live.trail.push(p);
+    if (live.trail.length > 4000) live.trail.shift();
+  }
+  if (map.grid && map.t !== live.mapStamp) {
+    live.mapStamp = map.t;
+    const picture = new Image();
+    picture.src = `/api/livemap.png?t=${map.t}`;
+    try {
+      await picture.decode();
+      live.mapPic = picture;
+      live.grid = map.grid;
+    } catch { /* being replaced */ }
+  }
+  drawLiveMap();
+}
+
+// The drone's own frame onto the map shown: the saved map's placing of it
+// (scan_flat's own_spot: map = turned by `angle`, then moved by `start`),
+// or, with no saved map, as it is.
+function placing() {
+  const placed = live.baseDetails?.placed;
+  if (!placed) return [1, 0, 0, 1, 0, 0];
+  const c = Math.cos(placed.angle);
+  const s = Math.sin(placed.angle);
+  return [c, s, -s, c, placed.start[0], placed.start[1]];
+}
+
+const after = (A, B) => [A[0] * B[0] + A[2] * B[1], A[1] * B[0] + A[3] * B[1],
+                         A[0] * B[2] + A[2] * B[3], A[1] * B[2] + A[3] * B[3],
+                         A[0] * B[4] + A[2] * B[5] + A[4], A[1] * B[4] + A[3] * B[5] + A[5]];
+const apply = (A, [x, y]) => [A[0] * x + A[2] * y + A[4], A[1] * x + A[3] * y + A[5]];
+
+function toShown(xy) {
+  return apply(placing(), xy);
+}
+
+function drawLiveMap() {
+  const canvas = $("#liveMap");
+  if (!live.open || !canvas.clientWidth) return;
+  const ratio = Math.min(devicePixelRatio || 1, 2);
+  canvas.width = canvas.clientWidth * ratio;
+  canvas.height = canvas.clientHeight * ratio;
+  const ink = canvas.getContext("2d");
+  ink.setTransform(1, 0, 0, 1, 0, 0);
+  ink.fillStyle = "#0e1016";
+  ink.fillRect(0, 0, canvas.width, canvas.height);
+
+  const saved = !!(live.baseDetails && live.basePic);
+  const place = placing();
+  const pose = live.facts?.map?.pose;
+
+  // The metres to fit: the saved map, or all the drone has mapped so far.
+  let low;
+  let high;
+  if (saved) [low, high] = live.baseDetails.bounds;
+  else {
+    const points = [...live.trail];
+    if (live.grid) {
+      const g = live.grid;
+      points.push(g.origin, [g.origin[0] + g.size[0] * g.resolution, g.origin[1] + g.size[1] * g.resolution]);
+    }
+    if (!points.length) points.push([-3, -3], [3, 3]);
+    low = [Math.min(...points.map((p) => p[0])) - 1, Math.min(...points.map((p) => p[1])) - 1];
+    high = [Math.max(...points.map((p) => p[0])) + 1, Math.max(...points.map((p) => p[1])) + 1];
+    // Grows, never shrinks: the map does not jump about as it fills in.
+    if (live.seen) {
+      low = [Math.min(low[0], live.seen[0][0]), Math.min(low[1], live.seen[0][1])];
+      high = [Math.max(high[0], live.seen[1][0]), Math.max(high[1], live.seen[1][1])];
+    }
+    live.seen = [low, high];
+  }
+
+  const k = Math.min(canvas.width / (high[0] - low[0]), canvas.height / (high[1] - low[1])) * 0.94;
+  const ox = (canvas.width - (high[0] - low[0]) * k) / 2;
+  const oy = (canvas.height - (high[1] - low[1]) * k) / 2;
+  const view = [k, 0, 0, -k, ox - low[0] * k, oy + high[1] * k];     // metres -> canvas
+
+  if (saved) {
+    const d = live.baseDetails;
+    const pixel = d.pixel ?? 0.0125;
+    const pic = live.basePic;
+    ink.setTransform(...after(view, [pixel, 0, 0, -pixel, d.bounds[0][0], d.bounds[0][1] + pic.height * pixel]));
+    ink.globalAlpha = 0.9;
+    ink.drawImage(pic, 0, 0);
+    ink.globalAlpha = 1;
+  }
+
+  // The drone's own map as it stands (brain frame, laid where it belongs).
+  if (live.mapPic && live.grid) {
+    const g = live.grid;
+    const r = g.resolution;
+    ink.setTransform(...after(view, after(place, [r, 0, 0, -r, g.origin[0], g.origin[1] + g.size[1] * r])));
+    ink.imageSmoothingEnabled = false;
+    ink.globalAlpha = saved ? 0.55 : 1;
+    ink.drawImage(live.mapPic, 0, 0);
+    ink.globalAlpha = 1;
+    ink.imageSmoothingEnabled = true;
+  }
+
+  ink.setTransform(1, 0, 0, 1, 0, 0);
+  const at = (xy) => apply(view, xy);
+
+  // The area asked for.
+  if (saved && live.loops) {
+    ink.setLineDash([7 * ratio, 5 * ratio]);
+    ink.strokeStyle = "#5b8cff";
+    ink.lineWidth = 2 * ratio;
+    for (const loop of live.loops) {
+      ink.beginPath();
+      loop.forEach((q, i) => (i ? ink.lineTo(...at(q)) : ink.moveTo(...at(q))));
+      ink.closePath();
+      ink.stroke();
+    }
+    ink.setLineDash([]);
+  }
+
+  // The dock (the drone's own origin) and the way it flew.
+  const dock = at(apply(place, [0, 0]));
+  ink.fillStyle = "#2eaa5a";
+  ink.fillRect(dock[0] - 5 * ratio, dock[1] - 5 * ratio, 10 * ratio, 10 * ratio);
+
+  if (live.trail.length > 1) {
+    ink.strokeStyle = "rgba(255, 196, 92, 0.85)";
+    ink.lineWidth = 2 * ratio;
+    ink.beginPath();
+    live.trail.forEach((q, i) => (i ? ink.lineTo(...at(q)) : ink.moveTo(...at(q))));
+    ink.stroke();
+  }
+
+  if (pose) {
+    const [x, y] = at(toShown([pose.x, pose.y]));
+    const yaw = pose.yaw + (live.baseDetails?.placed?.angle || 0);
+    const f = [Math.cos(yaw), -Math.sin(yaw)];                  // on screen, y down
+    const side = [-f[1], f[0]];
+    const r = 9 * ratio;
+    ink.fillStyle = live.paused ? "#eba01e" : "#ff4d5e";
+    ink.beginPath();
+    ink.moveTo(x + f[0] * r * 1.3, y + f[1] * r * 1.3);
+    ink.lineTo(x - f[0] * r + side[0] * r, y - f[1] * r + side[1] * r);
+    ink.lineTo(x - f[0] * r * 0.4, y - f[1] * r * 0.4);
+    ink.lineTo(x - f[0] * r - side[0] * r, y - f[1] * r - side[1] * r);
+    ink.closePath();
+    ink.fill();
+    ink.strokeStyle = "#fff";
+    ink.lineWidth = 1.5 * ratio;
+    ink.stroke();
+  }
+
+  $("#mapTitle").textContent = saved ? `Map of ${homeOf(live.house)?.name || "the home"}` : "Live map";
+  $("#mapNote").textContent = !pose ? "The drone's position shows once it is up"
+    : saved ? "What it maps now is drawn over the saved map" : "Built as the drone explores";
 }
 
 // The flight records its pictures blue-for-red; turned the right way round here.
@@ -1159,90 +2024,71 @@ function drawLive() {
     const h = live.picture.height * s;
     ink.drawImage(live.picture, (cam.width - w) / 2, (cam.height - h) / 2, w, h);
   }
-
-  drawRadar();
 }
 
-function drawRadar() {
-  const radar = $("#radar");
-  const ink = radar.getContext("2d");
-  const half = radar.width / 2;
-  const reach = 6;                                  // metres to the edge
-  ink.clearRect(0, 0, radar.width, radar.height);
-  radar.classList.toggle("hidden", !live.lidar || live.stage !== "fly");
-
-  ink.strokeStyle = "rgba(255,255,255,0.12)";
-  ink.lineWidth = 1.5;
-  for (const r of [2, 4, 6]) {
-    ink.beginPath();
-    ink.arc(half, half, (r / reach) * (half - 6), 0, Math.PI * 2);
-    ink.stroke();
-  }
-
-  if (live.lidar) {
-    ink.fillStyle = "#4fd1ff";
-    live.lidar.forEach((range, degree) => {
-      if (!range || range > reach) return;
-      const a = (degree * Math.PI) / 180;
-      const r = (range / reach) * (half - 6);
-      ink.fillRect(half - Math.sin(a) * r - 2, half - Math.cos(a) * r - 2, 4, 4);
-    });
-  }
-
-  // The drone, facing up.
-  ink.fillStyle = "#ff4d5e";
-  ink.beginPath();
-  ink.moveTo(half, half - 11);
-  ink.lineTo(half + 8, half + 8);
-  ink.lineTo(half, half + 3);
-  ink.lineTo(half - 8, half + 8);
-  ink.closePath();
-  ink.fill();
-}
-
-$("#liveCard").addEventListener("click", openLive);
-$("#liveHide").addEventListener("click", closeLive);
-$("#liveStop").addEventListener("click", async () => {
-  const job = scanJob();
-  if (live.stage === "done") {
-    closeLive();
-    if (job?.map_id) {
-      if (state.home?.id !== job.house) await openHome(job.house, job.map_id);
-      else await openScan(job.map_id);
-    }
-    return;
-  }
+async function tell(how) {
   try {
-    const got = await api("/api/finish", { how: "finish" });
-    live.finishing = got.asked === "finish";
+    return await api("/api/finish", { how });
   } catch (error) {
-    alert(`Could not finish: ${error.message}`);
+    alert(`Could not ${how === "finish" ? "return home" : how}: ${error.message}`);
+    return null;
   }
+}
+
+$("#liveCard").addEventListener("click", openMission);
+$("#dashMission").addEventListener("click", openMission);
+
+$("#livePause").addEventListener("click", async () => {
+  const how = live.paused ? "resume" : "pause";
+  const got = await tell(how);
+  if (got?.asked === how) {
+    live.paused = how === "pause";
+    live.asked = live.paused;          // shown at once; the flight confirms within a second or two
+  }
+  showLive();
+  drawLiveMap();
+});
+
+$("#liveHome").addEventListener("click", async () => {
+  if (!confirm("Stop scanning and fly back to the dock?\nThe map is made from what the drone has seen so far.")) return;
+  const got = await tell("finish");
+  live.finishing = got?.asked === "finish";
+  live.paused = false;
   showLive();
 });
 
 $("#liveCancel").addEventListener("click", async () => {
   if (!confirm("Cancel this scan? The drone stops and nothing is saved.")) return;
-  try {
-    await api("/api/finish", { how: "cancel" });
-  } catch (error) {
-    alert(`Could not cancel: ${error.message}`);
-  }
+  await tell("cancel");
   await poll();
   showLive();
+});
+
+$("#liveOpen").addEventListener("click", async () => {
+  const job = scanJob();
+  if (job?.map_id) go("env", { home: job.house, scan: job.map_id });
+  else go("envs");
+});
+
+// ---------------------------------------------------------------------------
+// The Simulator, in the menu or a window of its own
+
+$("#simWindow").addEventListener("click", () => {
+  window.open("sim.html", "delta-simulator", "popup,width=1400,height=900");
 });
 
 // ---------------------------------------------------------------------------
 
 async function start() {
-  size();
   requestAnimationFrame(frame);
   await loadHomes();
 
   const asked = new URLSearchParams(location.search);
-  await openHome(asked.get("home") || localStorage.getItem("delta-home") || "h3", asked.get("scan"));
+  if (asked.get("home")) await go("env", { home: asked.get("home"), scan: asked.get("scan") });
+  else if (scanJob() && state.running?.alive) openMission();
+  else go("dash");
 
-  if (state.server) setInterval(() => { if (!live.open) poll(); }, 3000);
+  if (state.server) setInterval(() => { if (state.page !== "mission") poll(); }, 3000);
 }
 
 start();

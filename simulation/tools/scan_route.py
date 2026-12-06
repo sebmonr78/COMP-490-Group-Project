@@ -140,15 +140,22 @@ def main(args):
         # One room only (the House lab's "remap this room"): its outline as
         # the drone's own map has it, put into Habitat's (x, z) by the
         # examiner (tools/lab_jobs.py), who knows where the dock stands.
+        # Several outlines too (DELTA Home: rooms picked together, a drawn
+        # region, the space round an object): {"name", "loops": [...]}.
         given = json.loads(Path(args.room).read_text())
-        loop = [tuple(p) for p in given["loop"]]
-        area = abs(sum(x1 * z2 - x2 * z1 for (x1, z1), (x2, z2) in zip(loop, loop[1:] + loop[:1]))) / 2
-        rooms = [{"name": given.get("name", "room"), "label": given.get("name", "room"), "loop": loop,
-                  "area": area, "floor": floor_y}]
+        loops = given.get("loops") or [given["loop"]]
+        rooms = []
+
+        for k, points in enumerate(loops):
+            loop = [tuple(p) for p in points]
+            area = abs(sum(x1 * z2 - x2 * z1 for (x1, z1), (x2, z2) in zip(loop, loop[1:] + loop[:1]))) / 2
+            label = given.get("name", "room") + (f" {k + 1}" if len(loops) > 1 else "")
+            rooms.append({"name": label, "label": label, "loop": loop, "area": area, "floor": floor_y})
     else:
         rooms = rooms_of(scene, root)
     print(f"  rooms        {len(rooms)} indoors by the scene's own file" if not args.room
-          else f"  room         {rooms[0]['label']}, {rooms[0]['area']:.1f} m2, from the drone's own map")
+          else f"  area         {given.get('name', 'room')}: {len(rooms)} outline(s), "
+               f"{sum(r['area'] for r in rooms):.1f} m2, from the drone's own map")
 
     stops, skipped = [], []
 

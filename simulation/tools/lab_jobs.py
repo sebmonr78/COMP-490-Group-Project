@@ -5,6 +5,11 @@ one GPU); each job writes its state to web/data/jobs/JOB.json as it goes.
     remap --house h4 --version V --scope house                whole house, ~40 min
     remap --house h4 --version V --scope room --base MAP --room NAME
                                                               one room, ~15-20 min
+    remap --house h4 --version V --scope area --base MAP --area ASK.json
+                                                              rooms, a drawn region, the space
+                                                              round an object, an earlier area
+    newenv --house h5 --scene SCENE --name N [--about A]      a new environment, flown whole
+    (remap / newenv --looking sofa,television: what the person asked the drone to look for)
     compare --house h4 --a MAP --b MAP [--least 0.3]          seconds (differences under --least m not shown)
     area --house h3 --a MAP                                   a room map registered before maps kept their area
     save --house h4 --edit EDIT.json                          a new version, seconds
@@ -156,8 +161,11 @@ def fly_and_build(job, scene, name, web, env, last="11"):
     log.mkdir(parents=True, exist_ok=True)
     finish = log / "finish"
     finish.unlink(missing_ok=True)
-    job.say(finish=str(finish))
-    env = {**env, "DELTA_FINISH": str(finish)}
+    shutil.rmtree(log / "live", ignore_errors=True)
+    job.say(finish=str(finish), live=str(log / "live"))
+    # DELTA_LIVE: the brain's own map and pose, once a second, for the
+    # mission screen (delta/window/app.py _write_live).
+    env = {**env, "DELTA_FINISH": str(finish), "DELTA_LIVE": str(log / "live")}
     scan = ["bash", HERE / "lab_scan.sh", scene, name, web]
 
     run(job, scan + ["1"], env={**env, "LAST": "1"}, log_dir=log)
@@ -167,15 +175,16 @@ def fly_and_build(job, scene, name, web, env, last="11"):
         raise Stopped("The drone can't get into that room: there is no space in it wide enough for it to fly.")
 
     run(job, scan + ["2"], env={**env, "LAST": "2"}, log_dir=log)
-    if finish.exists() and finish.read_text().strip() == "cancel":
+    word = finish.read_text().strip() if finish.exists() else ""
+    if word == "cancel":
         raise Stopped("Cancelled. Nothing was saved.", state="cancelled")
-    if finish.exists():
+    if word == "finish":
         job.say("finished early: making the map from what it saw")
 
     run(job, scan + ["3"], env={**env, "LAST": last}, log_dir=log)
 
 
-def remap_house(job, hid, version, label=""):
+def remap_house(job, hid, version, label="", looking=()):
     houses = registry()
     house = house_of(houses, hid)
     now, stamp = stamp_now()
@@ -187,8 +196,36 @@ def remap_house(job, hid, version, label=""):
     register(hid, {"id": stamp, "name": label or "Whole home", "folder": web,
                    "when": now.isoformat(timespec="seconds"), "version": version, "scope": "whole house",
                    "run": name, "splat": f"raw-{name}.splat", "things": f"things-{name}.npz",
-                   "cameras": f"data-{name}/cameras.npz", "drone": name, "dock": dock})
+                   "cameras": f"data-{name}/cameras.npz", "drone": name, "dock": dock,
+                   "looking_for": list(looking)})
     job.say("map ready", state="done", step="done", map_id=stamp)
+
+
+def new_environment(job, hid, scene, label, about, looking=()):
+    """DELTA Home's "Create a new environment": the drone put down in a house
+    it has never seen (the Simulator's place `scene`). The environment is
+    registered at once, readied for the Simulator window if it never was
+    (its plan, furniture, pictures from above), then flown whole."""
+    job.say(f"new environment {label!r} in {scene} as {hid}", step="starting", house=hid)
+
+    def change(houses):
+        if not any(h["id"] == hid for h in houses["houses"]):
+            houses["houses"].append({"id": hid, "name": label, "about": about, "scene": scene, "maps": [],
+                                     "current": "", "versions": [{"id": "", "name": "original", "saved": None,
+                                                                  "note": "the house as HSSD made it"}]})
+    registry(change)
+
+    if not (WEB / "lab" / scene / "plan.json").exists():
+        for step in ("plan", "objects", "photos"):
+            job.say(f"readying {scene} for the Simulator: {step}")
+            got = subprocess.run([str(PY), str(HERE / "house_lab.py"), step, scene], cwd=str(SIM),
+                                 capture_output=True, text=True,
+                                 env={**os.environ, "GALLIUM_DRIVER": "d3d12", "MESA_LOADER_DRIVER_OVERRIDE": "d3d12"})
+            if got.returncode != 0:   # the scan does not need it; the Simulator window does
+                job.say(f"  could not ready it ({step}): {(got.stderr or got.stdout).strip()[-200:]}")
+                break
+
+    remap_house(job, hid, "", "First scan", looking)
 
 
 def dock_pose(house, first=None):
@@ -226,12 +263,20 @@ def inside_mask(points, loop, grain=0.02):
     return out
 
 
-def splice(job, base, room_run, loop_drone, name):
+def inside_any(points, loops):
+    """Which points fall inside any of the outlines."""
+    out = np.zeros(len(points), bool)
+    for loop in loops:
+        out |= inside_mask(points, loop)
+    return out
+
+
+def splice(job, base, room_run, loops_drone, name):
     """The room's new scan and sightings laid into the base's, in the drone's frame."""
     old = np.fromfile(SP / base["splat"], dtype=BLOB)
     new = np.fromfile(SP / f"raw-{room_run}.splat", dtype=BLOB)
-    gone = inside_mask(old["p"][:, :2].astype(float), loop_drone)
-    come = inside_mask(new["p"][:, :2].astype(float), loop_drone)
+    gone = inside_any(old["p"][:, :2].astype(float), loops_drone)
+    come = inside_any(new["p"][:, :2].astype(float), loops_drone)
     np.concatenate([old[~gone], new[come]]).tofile(SP / f"raw-{name}.splat")
     job.say(f"scan spliced: {gone.sum():,} old blobs over the room out, {come.sum():,} new in")
 
@@ -247,8 +292,8 @@ def splice(job, base, room_run, loop_drone, name):
                         else [np.nan, np.nan] for k in range(len(z["label"]))])
         return mid
 
-    keep_a = ~inside_mask(np.nan_to_num(middles(a), nan=1e6), loop_drone)
-    keep_b = inside_mask(np.nan_to_num(middles(b), nan=1e6), loop_drone)
+    keep_a = ~inside_any(np.nan_to_num(middles(a), nan=1e6), loops_drone)
+    keep_b = inside_any(np.nan_to_num(middles(b), nan=1e6), loops_drone)
     new_id_a = np.cumsum(keep_a) - 1
     new_id_b = np.cumsum(keep_b) - 1 + keep_a.sum()
     pa, pb = keep_a[a["owner"]], keep_b[b["owner"]]
@@ -268,37 +313,68 @@ def splice(job, base, room_run, loop_drone, name):
              record=ca["record"])
 
 
-def remap_room(job, hid, version, base_id, room_name, label=""):
+def remap_room(job, hid, version, base_id, room_name, label="", looking=()):
+    remap_area(job, hid, version, base_id, {"rooms": [room_name]}, label, looking)
+
+
+def area_loops(house, base, details, ask):
+    """What DELTA Home asked to scan, as outlines in the drone's own frame,
+    and what to call it. `ask` is one of:
+
+        {"rooms": ["Kitchen", "Hall"]}        rooms of the base map, by name
+        {"loops": [[[x, y], ...]], "name": "Drawn area"}
+                                              outlines in the base map's metres
+                                              (a drawn region, the space round
+                                              an object or a spot)
+        {"again": MAP_ID}                     the area an earlier scan covered
+    """
+    placed = details["placed"]
+
+    if ask.get("rooms"):
+        rooms = [next(r for r in details["rooms"] if r["name"] == name) for name in ask["rooms"]]
+        return [to_drone(r["outline"] or r["corners"], placed) for r in rooms], ", ".join(ask["rooms"]), "room"
+
+    if ask.get("again"):
+        earlier = next(m for m in house["maps"] if m["id"] == ask["again"])
+        theirs = json.loads((WEB / earlier["folder"] / "map.json").read_text())["placed"]
+        loops = earlier.get("areas") or ([earlier["area"]] if earlier.get("area") else [])
+        if not loops:
+            raise Stopped("That scan covered the whole home: choose \"Entire environment\" instead.")
+        return [to_drone(loop, theirs) for loop in loops], earlier.get("name") or "Earlier area", "area"
+
+    return [to_drone(loop, placed) for loop in ask["loops"]], ask.get("name") or "Chosen area", "area"
+
+
+def remap_area(job, hid, version, base_id, ask, label="", looking=()):
     houses = registry()
     house = house_of(houses, hid)
     base = next(m for m in house["maps"] if m["id"] == base_id)
     details = json.loads((WEB / base["folder"] / "map.json").read_text())
-    room = next(r for r in details["rooms"] if r["name"] == room_name)
-    placed = details["placed"]
-    loop_drone = to_drone(room["outline"], placed)
+    loops_drone, title, kind = area_loops(house, base, details, ask)
 
-    # A room is laid into the map it came from, in that flight's own frame:
+    # An area is laid into the map it came from, in that flight's own frame:
     # the drone must start where that flight started.
     if dock_moved(house, base):
-        raise Stopped("The dock was moved since that scan, so the room can't be laid into it. "
-                      "Scan the whole home instead.")
+        raise Stopped("The dock was moved since that scan, so the area can't be laid into it. "
+                      "Scan the entire environment instead.")
 
-    # EXAMINER: the room's outline in Habitat's metres, for the pilot's script.
+    # EXAMINER: the outlines in Habitat's metres, for the pilot's script.
     dock_xy, dock_turn = dock_pose(house, base)
-    habitat = unturn(loop_drone, dock_turn) + dock_xy
+    habitat = [unturn(loop, dock_turn) + dock_xy for loop in loops_drone]
     now, stamp = stamp_now()
     name = f"lab_{hid}_{stamp}"
     room_run = f"{name}_room"
     room_file = SIM / "tests" / "scripts" / f"lab_{room_run}_outline.json"
-    room_file.write_text(json.dumps({"name": room_name, "loop": [[float(x), float(-y)] for x, y in habitat]}))
-    job.say(f"{room_name} of {house['name']} ({version or 'original'}), from the map of {base_id}", step="route",
+    room_file.write_text(json.dumps({"name": title, "loops": [[[float(x), float(-y)] for x, y in loop]
+                                                              for loop in habitat]}))
+    job.say(f"{title} of {house['name']} ({version or 'original'}), from the map of {base_id}", step="route",
             run=room_run)
 
     fly_and_build(job, house["scene"], room_run, f"maps/{hid}/{stamp}_room",
                   {"HSSD_VERSION": version, "ROOM": str(room_file)}, last="9")
 
-    job.say("splicing the room into the map", step="splice")
-    splice(job, base, room_run, loop_drone, name)
+    job.say("splicing the area into the map", step="splice")
+    splice(job, base, room_run, loops_drone, name)
     run(job, [SPY, SP / "splat_depths.py", SP / f"raw-{name}.splat", SP / f"data-{name}" / "cameras.npz",
               SP / f"depths-{name}.npz"])
 
@@ -312,12 +388,14 @@ def remap_room(job, hid, version, base_id, room_name, label=""):
     run(job, [PY, HERE / "scan_flat.py", "--splat", SP / f"raw-{name}.splat", "--drone",
               SIM / "viewer" / "data" / base["drone"], "--web", web, "--depths", SP / f"depths-{name}.npz",
               "--things", SP / f"things-{name}.npz", "--skip", "pictures"])
-    register(hid, {"id": stamp, "name": label or room_name, "folder": f"maps/{hid}/{stamp}",
+    areas = [area_of(web, loop) for loop in loops_drone]
+    register(hid, {"id": stamp, "name": label or title, "folder": f"maps/{hid}/{stamp}",
                    "when": now.isoformat(timespec="seconds"),
-                   "version": version, "scope": f"room: {room_name}", "base": base_id, "run": room_run,
+                   "version": version, "scope": f"{kind}: {title}", "base": base_id, "run": room_run,
                    "splat": f"raw-{name}.splat", "things": f"things-{name}.npz",
                    "cameras": f"data-{name}/cameras.npz", "drone": base["drone"],
-                   "area": area_of(web, loop_drone), "dock": base.get("dock") or dock_now(house["scene"])})
+                   "area": areas[0], "areas": areas, "looking_for": list(looking),
+                   "dock": base.get("dock") or dock_now(house["scene"])})
     job.say("map ready", state="done", step="done", map_id=stamp)
 
 
@@ -437,15 +515,34 @@ def save(hid, edit_file):
     print(json.dumps(entry))
 
 
+def edit_house(hid, label, about):
+    """DELTA Home: an environment's name and description."""
+    def change(houses):
+        house = house_of(houses, hid)
+        if label.strip():
+            house["name"] = label.strip()[:60]
+        house["about"] = about.strip()[:200]
+    registry(change)
+    print(json.dumps({"ok": True}))
+
+
 def main(args):
-    if args.what == "remap":
+    looking = [k for k in args.looking.split(",") if k]
+
+    if args.what in ("remap", "newenv"):
         job = Job(args.job or f"{args.house}_{int(time.time())}")
-        job.say(house=args.house, kind=f"remap {args.scope}", room=args.room, version=args.version)
+        job.say(house=args.house, kind=f"remap {args.scope}", room=args.room, version=args.version,
+                looking=looking)
         try:
-            if args.scope == "house":
-                remap_house(job, args.house, args.version, args.name)
+            if args.what == "newenv":
+                new_environment(job, args.house, args.scene, args.name, args.about, looking)
+            elif args.scope == "house":
+                remap_house(job, args.house, args.version, args.name, looking)
+            elif args.scope == "area":
+                remap_area(job, args.house, args.version, args.base, json.loads(Path(args.area).read_text()),
+                           args.name, looking)
             else:
-                remap_room(job, args.house, args.version, args.base, args.room, args.name)
+                remap_room(job, args.house, args.version, args.base, args.room, args.name, looking)
         except Stopped as stop:  # said to the person as it is
             job.say(str(stop), state=stop.state, message=str(stop))
             sys.exit(1)
@@ -462,6 +559,8 @@ def main(args):
         compare(args.house, args.a, args.b, args.least)
     elif args.what == "rename":
         rename(args.house, args.a, args.name)
+    elif args.what == "edithouse":
+        edit_house(args.house, args.name, args.about)
     elif args.what == "area":
         mark_area(args.house, args.a)
     elif args.what == "save":
@@ -470,11 +569,15 @@ def main(args):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("what", choices=["remap", "compare", "save", "area", "rename", "current", "hide", "addhouse"])
+    parser.add_argument("what", choices=["remap", "newenv", "compare", "save", "area", "rename", "current", "hide",
+                                         "addhouse", "edithouse"])
     parser.add_argument("--house", required=True)
-    parser.add_argument("--scene", help="addhouse: the HSSD scene")
+    parser.add_argument("--scene", help="addhouse / newenv: the HSSD scene")
+    parser.add_argument("--about", default="", help="newenv / edithouse: the environment's description")
+    parser.add_argument("--looking", default="", help="remap / newenv: kinds of object asked for, comma separated")
+    parser.add_argument("--area", help="remap --scope area: a JSON file, area_loops()'s `ask`")
     parser.add_argument("--version", default="")
-    parser.add_argument("--scope", choices=["house", "room"], default="house")
+    parser.add_argument("--scope", choices=["house", "room", "area"], default="house")
     parser.add_argument("--base")
     parser.add_argument("--room")
     parser.add_argument("--a")

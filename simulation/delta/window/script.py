@@ -72,21 +72,52 @@ class Script:
         self._home = None          # where it started: the dock
         self._ending = False
         self._looked = 0.0
+        self._word = None          # the last word DELTA Home sent
+        self.paused = False        # DELTA Home's Pause: hold still, the step kept
 
     def heard(self, kind, text):
         if "arrived" in text.lower() or "can't find" in text.lower():
             self._arrived = True
 
     def asked(self):
-        """The app's "Finish now" or "Cancel" (DELTA Home, through tools/lab_jobs.py):
-        the word in the file DELTA_FINISH names, looked at twice a second."""
+        """DELTA Home's Pause, Resume, Return home ("finish") or Cancel
+        (through tools/lab_jobs.py): the word in the file DELTA_FINISH names,
+        looked at twice a second. A word counts once, when it changes."""
         path = os.environ.get("DELTA_FINISH")
 
         if not path or self._ending or time.monotonic() - self._looked < 0.5:
             return None
 
         self._looked = time.monotonic()
-        return Path(path).read_text().strip() if Path(path).exists() else None
+        word = Path(path).read_text().strip() if Path(path).exists() else None
+
+        if word == self._word:
+            return None
+
+        self._word = word
+        return word
+
+    def pause(self, on):
+        """Hold where it is (app._move stops following anything) -- the
+        exploring brain told to stop, and to explore again on Resume."""
+        app = self.app
+
+        if on == self.paused:
+            return
+
+        self.paused = on
+        self.walk = self.turn = 0.0
+        print(f"[script] {'paused' if on else 'resumed'}", flush=True)
+
+        if on:
+            self._was_exploring = app.exploring
+            if app.exploring:
+                app.command("stop", "Paused.")
+            app.note("Paused by DELTA Home: holding here.")
+        else:
+            if getattr(self, "_was_exploring", False):
+                app.command("explore", "Explore: go and look where the map is not sure.")
+            app.note("Resumed.")
 
     def end(self, how):
         """Finish: land, drive back to where it started (its dock), and quit --
@@ -117,10 +148,18 @@ class Script:
             self._home = (float(here.x), float(here.z))
 
         how = self.asked()
-        if how in ("finish", "cancel"):
+        if how in ("pause", "resume"):
+            self.pause(how == "pause")
+        elif how in ("finish", "cancel"):
+            self.pause(False)
             self.end(how)
             if how == "cancel":
                 return
+
+        # Paused: no step goes on, and no step's clock runs.
+        if self.paused:
+            self._elapsed -= dt
+            return
 
         if not self._done:
             self._continue(dt)

@@ -19,14 +19,21 @@ computer (tools/lab_jobs.py, tools/house_lab.py, run_drone.sh):
     POST /api/stop      {}                            stop what the lab started
     POST /api/rename    {house, map, name}            the name the user gave a scan
     POST /api/hide      {house, map}                  a scan off the list (its files kept)
-    POST /api/finish    {how: finish | cancel}        the running scan: come home and map what
-                                                      it saw, or stop and keep nothing
+    POST /api/finish    {how: finish | cancel | pause | resume}
+                                                      the running scan: come home and map what
+                                                      it saw, stop and keep nothing, hold, go on
+    POST /api/remap     {house, scope: area, base, area: {rooms | loops | again}, name, looking}
+                                                      rescan part of an environment (DELTA Home)
+    POST /api/newenv    {name, about, scene, looking} a new environment: the drone in a place it
+                                                      has never been, flown whole
+    POST /api/envedit   {house, name, about}          an environment's name and description
     POST /api/current   {house, version}              the layout the next scan flies in
     POST /api/dock      {house, xy, heading}          where the drone starts (plan metres, radians)
     POST /api/addhouse  {scene, name}                 a house from HSSD into the Simulator
     GET  /api/catalogue the HSSD houses not added yet
     GET  /api/live      the running scan's newest camera picture: which one, and its lidar ring
     GET  /api/live.png  that picture
+    GET  /api/livemap.png  the drone's own map as it flies (the brain's, in its own frame)
 
 The app (home.html, what / opens) uses these: its scans, a new scan watched
 live, find an object, compare two scans.
@@ -141,8 +148,8 @@ def finish(how):
         Path(job["finish"]).write_text(how)
         return {"asked": how}
 
-    if how == "finish":
-        return {"asked": "nothing to finish: the drone is not flying"}
+    if how != "cancel":
+        return {"asked": f"nothing to {how}: the drone is not flying"}
 
     os.killpg(process.pid, signal.SIGTERM)
     job.update(state="cancelled", message="Cancelled. Nothing was saved.")
@@ -193,18 +200,38 @@ def live_frame(key):
         return None
 
 
+def live_map_dir():
+    """Where the flight writes the brain's own map and pose once a second
+    (DELTA_LIVE, delta/window/app.py _write_live)."""
+    path = job_file()
+    if path is None or not path.exists():
+        return None
+    live = json.loads(path.read_text()).get("live")
+    return Path(live) if live else None
+
+
 def live_facts():
-    """What the drone sees now: which picture, and its lidar ring (360 ranges,
-    one a degree), for the app's live view."""
+    """What the drone sees now: which picture, its lidar ring (360 ranges,
+    one a degree), and where the drone believes it is on its own map, for
+    the app's mission screen."""
+    facts = {"frame": None}
+    folder = live_map_dir()
+    if folder is not None and (folder / "live.json").exists():
+        try:
+            facts["map"] = json.loads((folder / "live.json").read_text())
+        except Exception:  # being replaced: the page asks again
+            pass
+
     file, count = newest_frame()
     if file is None:
-        return {"frame": None}
+        return facts
     try:
         ranges = struct.unpack("<360f", npz_part(file, "lidar")[:1440])
     except Exception:
-        return {"frame": None}
-    return {"frame": file.stem, "count": count, "lidar": [round(r, 2) if r == r else 0 for r in ranges],
-            "age": round(time.time() - file.stat().st_mtime, 1)}
+        return facts
+    facts.update(frame=file.stem, count=count, lidar=[round(r, 2) if r == r else 0 for r in ranges],
+                 age=round(time.time() - file.stat().st_mtime, 1))
+    return facts
 
 
 def start(what, command, env=None, job=None):
@@ -239,7 +266,35 @@ def act(path, ask):
                       "--least", str(float(ask.get("least", 0.3)))])
 
     if path == "/api/finish":
-        return finish("cancel" if ask.get("how") == "cancel" else "finish")
+        how = ask.get("how")
+        return finish(how if how in ("cancel", "pause", "resume") else "finish")
+
+    if path == "/api/envedit":
+        return quick([PY, TOOLS / "lab_jobs.py", "edithouse", "--house", ask["house"], "--name", ask.get("name", ""),
+                      "--about", ask.get("about", "")])
+
+    if path == "/api/newenv":
+        # A new environment: the drone put down in a place it has never been.
+        houses = json.loads((DATA / "houses.json").read_text())["houses"]
+        looking = ",".join(ask.get("looking", []))
+        empty = next((h for h in houses if h["scene"] == ask["scene"] and not h["maps"]), None)
+        if empty is not None:
+            # Already in the Simulator, never scanned: it becomes this environment.
+            hid = empty["id"]
+            quick([PY, TOOLS / "lab_jobs.py", "edithouse", "--house", hid, "--name", ask["name"],
+                   "--about", ask.get("about", "")])
+            command = [PY, TOOLS / "lab_jobs.py", "remap", "--house", hid, "--version", empty.get("current", ""),
+                       "--scope", "house", "--name", "First scan", "--looking", looking]
+        else:
+            if any(h["scene"] == ask["scene"] for h in houses):
+                raise RuntimeError("that place already has an environment: rescan it instead")
+            number = max([int(h["id"][1:]) for h in houses if h["id"][1:].isdigit()] + [1]) + 1
+            hid = f"h{number}"
+            command = [PY, TOOLS / "lab_jobs.py", "newenv", "--house", hid, "--scene", ask["scene"],
+                       "--name", ask["name"], "--about", ask.get("about", ""), "--looking", looking]
+        job = f"{hid}_{time.strftime('%Y%m%d-%H%M%S')}"
+        start(f"remapping {hid}: a new environment", command + ["--job", job], job=job)
+        return {"job": job, "house": hid}
 
     if path == "/api/current":
         return quick([PY, TOOLS / "lab_jobs.py", "current", "--house", ask["house"], "--version", ask.get("version", "")])
@@ -276,10 +331,18 @@ def act(path, ask):
             house = next(h for h in json.loads((DATA / "houses.json").read_text())["houses"] if h["id"] == ask["house"])
             version = house["current"] if "current" in house else (house["versions"][-1]["id"] if house.get("versions") else "")
         command = [PY, TOOLS / "lab_jobs.py", "remap", "--house", ask["house"], "--version", version,
-                   "--scope", ask["scope"], "--job", job, "--name", ask.get("name", "")]
+                   "--scope", ask["scope"], "--job", job, "--name", ask.get("name", ""),
+                   "--looking", ",".join(ask.get("looking", []))]
         if ask["scope"] == "room":
             command += ["--base", ask["base"], "--room", ask["room"]]
-        what = f"remapping {ask['house']}: " + ("the whole house" if ask["scope"] == "house" else ask["room"])
+        if ask["scope"] == "area":
+            # Rooms, a drawn region, the space round an object, an earlier
+            # area: tools/lab_jobs.py area_loops() reads it.
+            area = DATA / "jobs" / f"{job}_area.json"
+            area.write_text(json.dumps(ask["area"]))
+            command += ["--base", ask["base"], "--area", area]
+        what = f"remapping {ask['house']}: " + {"house": "the whole house", "room": ask.get("room"),
+                                                "area": "an area"}[ask["scope"]]
         start(what, command, job=job)
         return {"job": job}
 
@@ -348,6 +411,19 @@ class Lab(http.server.SimpleHTTPRequestHandler):
             return self.answer(200, state())
         if self.path.startswith("/api/catalogue"):
             return self.answer(200, catalogue())
+        if self.path.startswith("/api/livemap.png"):
+            folder = live_map_dir()
+            got = (folder / "map.png").read_bytes() if folder and (folder / "map.png").exists() else None
+            if got is None:
+                self.send_response(404)
+                self.end_headers()
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "image/png")
+            self.send_header("Content-Length", str(len(got)))
+            self.end_headers()
+            self.wfile.write(got)
+            return
         if self.path.startswith("/api/live.png"):
             got = live_frame("left_png")
             if got is None:

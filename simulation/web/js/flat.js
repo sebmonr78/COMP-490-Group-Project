@@ -80,7 +80,8 @@ export class Flat {
     });
 
     canvas.addEventListener("pointermove", (event) => {
-      if (!dragging) return;
+      // `still`: the page is drawing on the map (a region), not moving it.
+      if (!dragging || this.still) return;
 
       const ratio = canvas.width / canvas.clientWidth;
 

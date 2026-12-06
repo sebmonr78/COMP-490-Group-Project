@@ -589,6 +589,7 @@ class DroneApp(Examiner):
 
             with self.watch.part("brain in"):
                 self._drain_brain()
+                self._write_live()
             self._draw()
 
             if self.args.profile and time.monotonic() - self.watch.started >= 10.0:
@@ -880,7 +881,12 @@ class DroneApp(Examiner):
         self.movers.step(dt)
         self._follow_lab()
 
-        walk = (keys[pygame.K_UP] - keys[pygame.K_DOWN]) * WALK_SPEED * fast * dt
+        # DELTA Home's Pause: the drone holds where it is (hovering, or on
+        # the floor) until Resume; the route it was on is kept.
+        if self.script is not None and self.script.paused:
+            return
+
+        walk =(keys[pygame.K_UP] - keys[pygame.K_DOWN]) * WALK_SPEED * fast * dt
         turn = (keys[pygame.K_LEFT] - keys[pygame.K_RIGHT]) * TURN_SPEED * fast * dt
 
         if self.script is not None:
@@ -1386,6 +1392,54 @@ class DroneApp(Examiner):
             if self.args.trace and pose["frame"] != getattr(self, "_traced", None):
                 self._traced = pose["frame"]
                 self._trace(state, truth)
+
+    def _write_live(self):
+        """For DELTA Home's mission screen (env DELTA_LIVE, a folder), once a
+        second: the brain's own map as it stands (map.png: floor, what stands
+        on it, the rest see-through) and where the brain believes the drone
+        is (live.json) -- both in the brain's own frame, the dock at the
+        origin. Nothing of the truth: no alignment, no true pose."""
+        folder = os.environ.get("DELTA_LIVE")
+
+        if not folder or time.monotonic() - getattr(self, "_live_at", 0.0) < 1.0:
+            return
+
+        self._live_at = time.monotonic()
+        state = self.brain.state if self.brain else None
+        arrays = self.brain.state_arrays if self.brain else {}
+        folder = Path(folder)
+        folder.mkdir(parents=True, exist_ok=True)
+        facts = {"t": round(time.time(), 2), "paused": bool(self.script and self.script.paused),
+                 "label": self.script.label if self.script else None,
+                 "flying": bool(self.world.drone.flying)}
+
+        if state and "pose" in state:
+            pose = state["pose"]
+            facts["pose"] = {"x": round(float(pose["x"]), 3), "y": round(float(pose["y"]), 3),
+                             "yaw": round(float(pose["yaw"]), 4)}
+
+        grid = arrays.get("grid") if state and "grid" in state else None
+
+        if grid is not None:
+            solid = arrays.get("solid")
+            solid = solid if solid is not None and solid.shape == grid.shape else grid
+            picture = np.zeros(grid.shape + (4,), np.uint8)              # BGRA
+            picture[(solid == 1) | (grid == 1)] = (78, 62, 50, 255)      # floor
+            picture[(solid == 2) | (grid == 2)] = (245, 238, 232, 255)   # what stands
+            # Row 0 at the top of the picture is the map's far (+y) edge.
+            ok, png = cv2.imencode(".png", np.ascontiguousarray(picture[::-1]))
+
+            if ok:
+                part = folder / "map.part.png"
+                part.write_bytes(png.tobytes())
+                os.replace(part, folder / "map.png")
+                facts["grid"] = {"origin": [round(float(v), 3) for v in state["grid"]["origin"]],
+                                 "resolution": float(state["grid"]["resolution"]),
+                                 "size": [int(grid.shape[1]), int(grid.shape[0])]}
+
+        part = folder / "live.part.json"
+        part.write_text(json.dumps(facts))
+        os.replace(part, folder / "live.json")
 
     # -----------------------------------------------------------------
     # Drawing
