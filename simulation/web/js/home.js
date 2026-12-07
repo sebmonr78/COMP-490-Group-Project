@@ -152,11 +152,14 @@ function roomAt(xy) {
   return state.rooms.find((room) => inLoop(edgeOf(room), xy))?.name || "";
 }
 
-// Has the dock been moved (in the Simulator) since this scan was flown? A
-// part of a home is laid into the scan it came from, so it needs the same dock.
+// Does the drone start somewhere else now than on this scan's flight? The
+// dock moved in the Simulator since, or a scan flown before the drone started
+// ON its dock (about 2 m away then). A part of a home is laid into the scan it
+// came from, so it needs the same start.
 function dockMoved(home, scan) {
   const now = state.docks?.[home.id];
   if (!now || !scan) return false;
+  if (!scan.dock?.on_dock) return true;
   if (scan.dock) {
     const turn = Math.abs(Math.atan2(Math.sin(now.heading - scan.dock.heading), Math.cos(now.heading - scan.dock.heading)));
     return Math.hypot(now.xy[0] - scan.dock.xy[0], now.xy[1] - scan.dock.xy[1]) > 0.05 || turn > 0.03;
@@ -1440,17 +1443,8 @@ const wiz = {
   drawing: null,
 };
 
-function setCrumbs(at) {
-  const order = ["where", "what", "go"];
-  $$("#crumbs li").forEach((li) => {
-    const i = order.indexOf(li.dataset.crumb);
-    li.className = i < order.indexOf(at) ? "past" : i === order.indexOf(at) ? "on" : "";
-  });
-}
-
 function wizStep(step) {
   for (const s of ["Where", "Fresh", "Pick", "Area"]) $(`#step${s}`).classList.toggle("hidden", s !== step);
-  setCrumbs(step === "Where" || step === "Pick" ? "where" : "what");
   $("#page-new").scrollTop = 0;
   if (step === "Area") requestAnimationFrame(() => wiz.size?.());
 }
@@ -1823,7 +1817,7 @@ const STAGE = { starting: "prepare", route: "prepare", plan: "prepare", objects_
 const ORDER = ["prepare", "fly", "build", "objects", "maps", "done"];
 
 const live = { open: false, name: "", what: "", stage: "prepare", frame: null, picture: null, lidar: null,
-               timer: null, since: null, facts: null, mapPic: null, mapStamp: null, trail: [], seen: null,
+               timer: null, since: null, facts: null, mapPic: null, mapStamp: null, trail: [], seen: null, known: null,
                base: null, baseDetails: null, basePic: null, loops: null, looking: [], paused: false,
                asked: null, found: null };
 
@@ -1910,9 +1904,10 @@ async function poll() {
 
 // A scan just asked for: the mission page, fresh.
 async function beginMission({ name, what, house, looking, loops = null, base = null, fresh = false }) {
+  $("#bigMap").classList.add("hidden");
   Object.assign(live, { stage: "prepare", failed: false, cancelled: false, finishing: false, message: "",
                         frame: null, picture: null, lidar: null, facts: null, mapPic: null, mapStamp: null,
-                        trail: [], seen: null, name, what, looking: looking || [], loops, paused: false,
+                        trail: [], seen: null, known: null, name, what, looking: looking || [], loops, paused: false,
                         asked: null, found: null, fresh });
   live.base = fresh ? null : base;
   await poll();
@@ -2052,7 +2047,10 @@ function doingWords() {
   if (live.paused) return "Paused<small>Holding where it is. Press Resume to go on.</small>";
   if (live.finishing || /home|finish/.test(label)) return "Flying home<small>Back to the dock; the map is made from what it saw.</small>";
   if (/make sure/.test(label)) return "Checking it saw everything<small>Looking again where the map is unsure.</small>";
-  if (stop) return `Scanning spot ${stop[1]}<small>${/drive/.test(label) ? "Flying there" : "Looking all round"}.</small>`;
+  // A spot: one stop on the route. It lands there, looks all round low,
+  // then rises and looks all round again at each height.
+  const spots = scanJob()?.spots;
+  if (stop) return `Scanning spot ${stop[1]}${spots ? ` of ${spots}` : ""}<small>${/drive/.test(label) ? "Flying there" : "Looking all round, low to high"}.</small>`;
   return live.facts?.map ? "Taking off<small>Rising to scanning height.</small>" : "Starting the drone<small>Its cameras and map are waking up.</small>";
 }
 
@@ -2113,11 +2111,45 @@ async function noteWhere(map) {
     picture.src = `/api/livemap.png?t=${stamp}`;
     try {
       await picture.decode();
-      live.mapPic = picture;
+      live.mapPic = lit(picture, map.grid);
       live.grid = map.grid;
     } catch { /* being replaced */ }
   }
   drawLiveMap();
+}
+
+// The brain's map picture made easy to see: its free floor lighter (it is
+// drawn nearly as dark as the panel), and the part it has mapped at all, in
+// metres (live.known), so the map can be fitted to that and not to the
+// whole grid it has room for.
+function lit(picture, grid) {
+  const sheet = document.createElement("canvas");
+  sheet.width = picture.width;
+  sheet.height = picture.height;
+  const ink = sheet.getContext("2d");
+  ink.drawImage(picture, 0, 0);
+  const image = ink.getImageData(0, 0, sheet.width, sheet.height);
+  const px = image.data;
+  let x0 = Infinity, y0 = Infinity, x1 = -1, y1 = -1;
+  for (let y = 0; y < sheet.height; y++) {
+    for (let x = 0; x < sheet.width; x++) {
+      const i = (y * sheet.width + x) * 4;
+      if (!px[i + 3]) continue;
+      if (x < x0) x0 = x;
+      if (x > x1) x1 = x;
+      if (y < y0) y0 = y;
+      if (y > y1) y1 = y;
+      if (px[i] < 120) { px[i] = 70; px[i + 1] = 96; px[i + 2] = 132; }      // free floor
+    }
+  }
+  ink.putImageData(image, 0, 0);
+  if (x1 >= 0) {
+    // Row 0 is the map's far (+y) edge.
+    const r = grid.resolution;
+    const top = grid.origin[1] + sheet.height * r;
+    live.known = [[grid.origin[0] + x0 * r, top - (y1 + 1) * r], [grid.origin[0] + (x1 + 1) * r, top - y0 * r]];
+  }
+  return sheet;
 }
 
 // The drone's own frame onto the map shown: the saved map's placing of it
@@ -2141,7 +2173,14 @@ function toShown(xy) {
 }
 
 function drawLiveMap() {
-  const canvas = $("#liveMap");
+  paintMap($("#liveMap"));
+  if (!$("#bigMap").classList.contains("hidden")) paintMap($("#liveMapBig"), true);
+}
+
+$("#mapBigOpen").addEventListener("click", () => { $("#bigMap").classList.remove("hidden"); drawLiveMap(); });
+$("#mapBigClose").addEventListener("click", () => $("#bigMap").classList.add("hidden"));
+
+function paintMap(canvas, big = false) {
   if (!live.open || !canvas.clientWidth) return;
   const ratio = Math.min(devicePixelRatio || 1, 2);
   canvas.width = canvas.clientWidth * ratio;
@@ -2161,9 +2200,9 @@ function drawLiveMap() {
   if (saved) [low, high] = live.baseDetails.bounds;
   else {
     const points = [...live.trail];
-    if (live.grid) {
-      const g = live.grid;
-      points.push(g.origin, [g.origin[0] + g.size[0] * g.resolution, g.origin[1] + g.size[1] * g.resolution]);
+    if (live.known) {
+      const [[ax, ay], [bx, by]] = live.known;
+      points.push(...[[ax, ay], [bx, ay], [ax, by], [bx, by]].map(toShown));
     }
     if (!points.length) points.push([-3, -3], [3, 3]);
     low = [Math.min(...points.map((p) => p[0])) - 1, Math.min(...points.map((p) => p[1])) - 1];
@@ -2252,6 +2291,7 @@ function drawLiveMap() {
     ink.stroke();
   }
 
+  if (big) return;
   $("#mapTitle").textContent = saved ? `Map of ${homeOf(live.house)?.name || "the home"}` : "Live map";
   $("#mapNote").textContent = !pose ? "The drone's position shows once it is up"
     : saved ? "What it maps now is drawn over the saved map" : "Built as the drone explores";
@@ -2565,12 +2605,12 @@ async function connectTo(ssid, name) {
   const steps = ["Finding the drone…", "Connecting to its Wi-Fi…", "Pairing it with your account…"];
   let n = 0;
   $("#connectingWords").textContent = steps[0];
-  const ticker = setInterval(() => { $("#connectingWords").textContent = steps[Math.min(++n, steps.length - 1)]; }, 600);
+  const ticker = setInterval(() => { $("#connectingWords").textContent = steps[Math.min(++n, steps.length - 1)]; }, 150);
   try {
     const got = await api("/api/drone/connect", { ssid, name });
     clearInterval(ticker);
     $("#connectingWords").textContent = got.paired ? "Paired. Welcome aboard!" : "Connected.";
-    await new Promise((r) => setTimeout(r, 700));
+    await new Promise((r) => setTimeout(r, 300));
   } catch (failure) {
     clearInterval(ticker);
     const box = $("#connectError");

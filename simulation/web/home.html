@@ -276,11 +276,6 @@
           <h1>New scan</h1>
           <p class="dim" id="newSub">The drone takes off from its dock, scans and comes back by itself.</p>
         </div>
-        <ol class="crumbs" id="crumbs">
-          <li data-crumb="where">Where</li>
-          <li data-crumb="what">What to scan</li>
-          <li data-crumb="go">Start</li>
-        </ol>
       </header>
 
       <!-- 1. New or existing -->
@@ -349,7 +344,7 @@
             <label class="mode"><input type="radio" name="mode" value="inspect"><span><b>Inspect an object or spot</b><small>Pick an object, or click a spot</small></span></label>
             <label class="mode"><input type="radio" name="mode" value="again"><span><b>Remap an earlier area</b><small>The same area as a past scan</small></span></label>
           </div>
-          <div id="dockNote" class="note hidden">The dock was moved since the last scan, so only the entire environment can be scanned now.</div>
+          <div id="dockNote" class="note hidden">This scan was flown from another starting spot than the drone's dock now (the dock was moved, or the scan is older than the drone starting exactly on its dock), so scan the entire environment first. Then its rooms and areas can be rescanned.</div>
         </div>
 
         <div class="areaMain">
@@ -417,12 +412,16 @@
           <canvas id="liveCam"></canvas>
           <div id="camNote" class="camNote"></div>
           <div class="camLabel"><span class="recDot"></span>Drone view</div>
+          <div id="bigMap" class="bigMap hidden">
+            <canvas id="liveMapBig"></canvas>
+            <button id="mapBigClose" class="bigMapClose">Show the camera</button>
+          </div>
         </div>
 
         <aside class="missionSide">
           <div class="doing" id="doing">Getting ready…</div>
           <div class="miniMap">
-            <div class="miniHead"><b id="mapTitle">Map</b><small id="mapNote" class="dim"></small></div>
+            <div class="miniHead"><b id="mapTitle">Map</b><small id="mapNote" class="dim"></small><button id="mapBigOpen" class="mini" title="Show the map large, in place of the camera">Enlarge</button></div>
             <canvas id="liveMap"></canvas>
           </div>
           <div id="lookingFor" class="lookingFor hidden"></div>

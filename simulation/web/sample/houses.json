@@ -23,7 +23,17 @@
      "splat": "raw-house2_scan.splat",
      "things": "things-house2_scan.npz",
      "cameras": "data-house2-drone/cameras.npz",
-     "drone": "house852_scan"
+     "drone": "house852_scan",
+     "dock": {
+      "xy": [
+       -0.7,
+       11.98
+      ],
+      "heading": 0.0,
+      "placed": null,
+      "on_dock": true,
+      "from": "where the drone started on that flight"
+     }
     }
    ]
   },
@@ -89,7 +99,17 @@
      "splat": "raw-house424_scan.splat",
      "things": "things-house424_scan.npz",
      "cameras": "data-house424_scan/cameras.npz",
-     "drone": "house424_scan"
+     "drone": "house424_scan",
+     "dock": {
+      "xy": [
+       -14.0,
+       8.17
+      ],
+      "heading": 0.0,
+      "placed": null,
+      "on_dock": true,
+      "from": "where the drone started on that flight"
+     }
     },
     {
      "id": "2026-12-05_1337",
@@ -152,7 +172,17 @@
        -5.335,
        1.016
       ]
-     ]
+     ],
+     "dock": {
+      "xy": [
+       -14.0,
+       8.17
+      ],
+      "heading": 0.0,
+      "placed": null,
+      "on_dock": true,
+      "from": "where the drone started on that flight"
+     }
     }
    ],
    "current": "20261205-1337-kitchen-island-moved",
@@ -223,7 +253,17 @@
      "splat": "raw-house895_scan.splat",
      "things": "things-house895_scan.npz",
      "cameras": "data-house895_scan/cameras.npz",
-     "drone": "house895_scan"
+     "drone": "house895_scan",
+     "dock": {
+      "xy": [
+       -7.99,
+       -1.7
+      ],
+      "heading": 0.0,
+      "placed": null,
+      "on_dock": true,
+      "from": "where the drone started on that flight"
+     }
     }
    ]
   }

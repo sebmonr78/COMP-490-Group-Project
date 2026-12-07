@@ -769,7 +769,11 @@ button.icon { width: 34px; height: 34px; padding: 0; font-size: 18px; border-rad
 .doing { padding: 13px 15px; border-radius: 12px; background: var(--card); border: 1px solid var(--line); font-size: 15px; font-weight: 600; }
 .doing small { display: block; color: var(--dim); font-weight: 400; font-size: 12.5px; margin-top: 2px; }
 
-.miniMap { border: 1px solid var(--line); border-radius: 12px; background: #0e1016; overflow: hidden; }
+.miniMap { flex: none; border: 1px solid var(--line); border-radius: 12px; background: #0e1016; overflow: hidden; }
+.miniHead .mini { margin-left: auto; padding: 3px 9px; font-size: 12px; border-radius: 7px; }
+.bigMap { position: absolute; inset: 0; z-index: 3; background: #0e1016; border-radius: inherit; }
+.bigMap canvas { display: block; width: 100%; height: 100%; }
+.bigMapClose { position: absolute; top: 12px; right: 12px; padding: 7px 13px; }
 .miniHead { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; padding: 9px 12px; border-bottom: 1px solid var(--line); font-size: 13px; }
 .miniHead small { font-size: 12px; text-align: right; }
 #liveMap { display: block; width: 100%; aspect-ratio: 1; }

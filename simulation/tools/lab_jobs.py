@@ -182,6 +182,7 @@ def fly_and_build(job, scene, name, web, env, last="11"):
     stops = [s for s in route if str(s.get("label", "")).endswith(": drive")]
     if not stops:
         raise Stopped("The drone can't get into that room: there is no space in it wide enough for it to fly.")
+    job.say(spots=len(stops))           # "Scanning spot 5 of 11" on the mission screen
 
     run(job, scan + ["2"], env={**env, "LAST": "2"}, log_dir=log)
     word = finish.read_text().strip() if finish.exists() else ""
@@ -200,6 +201,8 @@ def remap_house(job, hid, version, label="", looking=()):
     name = f"lab_{hid}_{stamp}"
     web = f"maps/{hid}/{stamp}"
     dock = dock_now(house["scene"])
+    if dock:
+        dock["on_dock"] = True          # flown with the drone ON the dock (sim.World.on_dock)
     job.say(f"whole house {house['name']} ({version or 'original'}) -> {web}", step="route", map=web, run=name)
     fly_and_build(job, house["scene"], name, web, {"HSSD_VERSION": version})
     register(hid, {"id": stamp, "name": label or "Whole home", "folder": web,
@@ -364,8 +367,8 @@ def remap_area(job, hid, version, base_id, ask, label="", looking=()):
     # An area is laid into the map it came from, in that flight's own frame:
     # the drone must start where that flight started.
     if dock_moved(house, base):
-        raise Stopped("The dock was moved since that scan, so the area can't be laid into it. "
-                      "Scan the entire environment instead.")
+        raise Stopped("That scan was flown from another starting spot than the drone's dock now, "
+                      "so the area can't be laid into it. Scan the entire environment instead.")
 
     # EXAMINER: the outlines in Habitat's metres, for the pilot's script.
     dock_xy, dock_turn = dock_pose(house, base)
@@ -410,10 +413,14 @@ def remap_area(job, hid, version, base_id, ask, label="", looking=()):
 
 
 def dock_moved(house, entry):
-    """Has the dock been placed again since this map's flight?"""
+    """Does the drone start somewhere else now than on this map's flight?
+    The dock placed again since, or a map flown before the drone started ON
+    its dock (it stood about 2 m away then: sim.World.on_dock)."""
     now = dock_now(house["scene"])
     if not now:
         return False
+    if not (entry.get("dock") or {}).get("on_dock"):
+        return True
     if entry.get("dock"):
         then = entry["dock"]
         return (math.hypot(now["xy"][0] - then["xy"][0], now["xy"][1] - then["xy"][1]) > 0.05

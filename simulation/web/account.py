@@ -178,7 +178,7 @@ def _drone():
 
 def nearby():
     """A pretend Wi-Fi search: the drones in range, and how strong."""
-    time.sleep(1.2)                      # searching takes a moment, as it would
+    time.sleep(0.3)                      # a moment, not a wait: it is pretend
     return {"found": [{"ssid": s, "signal": random.randint(72, 92)} for s in NEARBY]}
 
 
@@ -186,7 +186,7 @@ def connect(user, ssid, name=None):
     ssid = (ssid or "").strip().upper()
     if not ssid:
         raise ValueError("type the SSID from the label under your drone")
-    time.sleep(1.5)                      # pairing takes a moment, as it would
+    time.sleep(0.4)                      # a moment, not a wait: it is pretend
     if ssid not in NEARBY:
         raise LookupError(f"no drone called {ssid} is in range: check the label, and that the drone is switched on")
     with lock:

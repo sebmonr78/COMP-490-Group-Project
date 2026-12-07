@@ -61,6 +61,7 @@ runs -- the lab's own, or a DELTA run started anywhere else on this computer.
 """
 
 import argparse
+import hashlib
 import http.server
 import json
 import os
@@ -150,17 +151,64 @@ def can_scan(ask):
                                "first; then you can rescan its rooms and areas.")
 
 
+# The sample's docks as first shipped (e73454f): where the dock had been
+# placed, not where the sample scans were flown from (the drone stood about
+# 2 m off its dock then). A clone still holding one of these, untouched and
+# with no scan of that house newer than the sample's, gets the corrected one.
+OLD_SAMPLE_DOCKS = {
+    "771e4085590e176181b2c07760ce51d9dbd674beaef5a390677d5c2d6d3d3645",   # 102816852
+    "467f9cb58c97172154c14779cfe5b214192eac8fcc4886c0629c7d21512e6f01",   # 103997424_171030444
+    "a8442f1116b9ad8b365d8441eec7d30ff02fe0dca5c928881e7507e359176bd2",   # 103997895_171031182
+}
+
+
+def stale_dock(path, houses, sample):
+    if not path.name.endswith("_dock.json"):
+        return False
+    if hashlib.sha256(path.read_bytes()).hexdigest() not in OLD_SAMPLE_DOCKS:
+        return False
+    scene = path.name[: -len("_dock.json")]
+    newest = lambda hs: max((m["when"] for h in hs if h["scene"] == scene for m in h["maps"]), default="")
+    return newest(houses) <= newest(sample)
+
+
+def sample_docks():
+    """Sample scans copied here before the sample said where each was flown
+    from (its dock, map entry "dock"): that is added, so their rooms can be
+    rescanned once the dock is there."""
+    path, sample = DATA / "houses.json", SAMPLE / "houses.json"
+    if not (path.exists() and sample.exists()):
+        return
+    known = {(h["id"], m["id"]): m["dock"] for h in json.loads(sample.read_text())["houses"]
+             for m in h["maps"] if m.get("dock")}
+    houses = json.loads(path.read_text())
+    added = 0
+    for house in houses["houses"]:
+        for scan in house["maps"]:
+            if not scan.get("dock") and (house["id"], scan["id"]) in known:
+                scan["dock"] = known[(house["id"], scan["id"])]
+                added += 1
+    if added:
+        part = path.with_suffix(".part")
+        part.write_text(json.dumps(houses, indent=1))
+        os.replace(part, path)
+        print(f"the sample scans' docks added to {added} scans", flush=True)
+
+
 def hssd_extras():
     """The sample houses' saved layouts and docks (web/sample/hssd, made by
     tools/make_sample.py) into this computer's HSSD folder, where the
-    simulator reads them -- only those it lacks, never over its own."""
+    simulator reads them -- only those it lacks, never over its own (but
+    over a first-shipped sample dock: stale_dock)."""
     source = SAMPLE / "hssd"
     if not source.is_dir() or not (where.HSSD / "scenes-uncluttered").is_dir():
         return
+    read = lambda p: json.loads(p.read_text())["houses"] if p.exists() else []
+    houses, sample = read(DATA / "houses.json"), read(SAMPLE / "houses.json")
     added = 0
     for each in source.rglob("*"):
         to = where.HSSD / each.relative_to(source)
-        if each.is_file() and not to.exists():
+        if each.is_file() and (not to.exists() or stale_dock(to, houses, sample)):
             to.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(each, to)
             added += 1
@@ -829,6 +877,7 @@ class Threaded(socketserver.ThreadingMixIn, socketserver.TCPServer):
 def main(args):
     (DATA / "jobs").mkdir(parents=True, exist_ok=True)
     seed()
+    sample_docks()
     hssd_extras()
     adopt()
 

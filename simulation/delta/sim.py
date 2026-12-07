@@ -43,6 +43,10 @@ SCORER_SIZE = (320, 200)
 # that open sky does not.
 INDOOR_CEILING = 5.0
 
+# A piece of floor smaller than this, around the dock, is a scrap walled off
+# from the house (a gap behind a sofa): the drone starts on the house floor.
+DOCK_FLOOR_M2 = 4.0
+
 
 def fail(message):
     print(f"[FAIL] {message}")
@@ -741,7 +745,7 @@ class World:
 
     def __init__(self, stage="process", true_depth=False,
                  viewer_size=(800, 540), viewer_hfov=80.0):
-        from delta.drone import Drone, find_spot_near
+        from delta.drone import Drone
 
         self.config = load_project_config()
         self.scene_id = self.config["dataset"]["scene_id"]
@@ -772,9 +776,7 @@ class World:
         self.drone = Drone(
             self.simulator, diameter=float(self.config["drone"]["diameter"])
         )
-        self.drone.place_at(
-            find_spot_near(self.pathfinder, self.start_position())
-        )
+        self.drone.place_at(self.on_dock())
 
         self.viewer_node = self.simulator.agents[SPECTATOR].scene_node
         self.blocked = False
@@ -886,6 +888,40 @@ class World:
         dock.write_text(json.dumps({"position": [float(v) for v in point], "seed": seed}))
 
         return point
+
+    def on_dock(self):
+        """Where the drone stands when it is switched on: ON the dock.
+
+        It used to be put about 2 m away, in the first direction with floor
+        (find_spot_near, from the glasses, where the wearer stood back from
+        the camera). So the drone never started where the Simulator showed
+        the dock, and with furniture moved -- a different navmesh -- the
+        first direction with floor could change, and the start with it: the
+        whole map of that flight shifted (House 3, 47 cm). The dock is the
+        map's zero, so it has to be the same spot every flight.
+
+        Only snapped onto the floor (the dock's own piece of it, unless that
+        is a scrap walled off from the house), so a dock placed a few cm
+        into a wall, or under a piece of furniture moved onto it, still
+        starts the drone on the nearest open floor."""
+        from delta.drone import find_spot_near
+
+        dock = mn.Vector3(self.start_position())
+        island = self.pathfinder.get_island(dock)
+
+        if island < 0 or self.pathfinder.island_area(island) < DOCK_FLOOR_M2:
+            island = self.floor_island
+
+        spot = mn.Vector3(self.pathfinder.snap_point(dock, island_index=island))
+
+        if not all(value == value for value in spot):
+            return find_spot_near(self.pathfinder, dock)
+
+        off = math.hypot(spot.x - dock.x, spot.z - dock.z)
+        if off > 0.05:
+            print(f"The dock is not on open floor: the drone starts {off:.2f} m from it", flush=True)
+
+        return spot
 
     def dock_heading(self):
         """Radians, the way the drone faces on its dock (SCENE_dock.json's

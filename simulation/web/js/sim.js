@@ -139,6 +139,7 @@ async function openHouse(id) {
 
   sim.dock = sim.docks[sim.house.id];
   sim.newDock = null;
+  dockButtons();
   await openLayout(inUse());
   fit();
 }
@@ -627,7 +628,33 @@ function setMode(mode) {
 function dockButtons() {
   $("#dockSave").disabled = !sim.newDock;
   $("#dockReset").disabled = !sim.newDock;
+  const last = lastScanDock();
+  $("#dockLast").disabled = !last || sameDock(last, sim.newDock || sim.dock);
 }
+
+// Where this home's newest scan took off (the drone stands ON its dock). With
+// the dock there, a room or area is rescanned into that scan; anywhere else,
+// the next scan has to be the whole home.
+function lastScanDock() {
+  const flown = (sim.house?.maps || []).filter((m) => m.dock?.on_dock);
+  flown.sort((a, b) => b.when.localeCompare(a.when));
+  return flown[0]?.dock || null;
+}
+
+function sameDock(a, b) {
+  if (!a || !b) return false;
+  const turn = Math.abs(Math.atan2(Math.sin(a.heading - b.heading), Math.cos(a.heading - b.heading)));
+  return Math.hypot(a.xy[0] - b.xy[0], a.xy[1] - b.xy[1]) <= 0.05 && turn <= 0.03;
+}
+
+$("#dockLast").addEventListener("click", () => {
+  const last = lastScanDock();
+  if (!last) return;
+  sim.newDock = { xy: [...last.xy], heading: last.heading };
+  dockButtons();
+  draw();
+  toast("Here is where the last scan started. Save dock to keep it there.");
+});
 
 $("#modes").addEventListener("click", (event) => {
   const b = event.target.closest("[data-mode]");
@@ -650,9 +677,9 @@ $("#dockSave").addEventListener("click", async () => {
     sim.newDock = null;
     dockButtons();
     draw();
-    toast(sim.house.maps.length
-      ? "Dock saved. The drone starts here from now on (its next scan should be the whole home)."
-      : "Dock saved. The drone starts here from now on.");
+    toast(!sim.house.maps.length ? "Dock saved. The drone starts here from now on."
+      : sameDock(lastScanDock(), sim.dock) ? "Dock saved where the last scan started: rooms and areas can be rescanned."
+      : "Dock saved. The drone starts here from now on (its next scan should be the whole home).");
   } catch (error) {
     toast(`Could not save the dock: ${error.message}`, true);
   }
