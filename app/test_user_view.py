@@ -16,6 +16,7 @@ from unittest import mock
 
 TEMP = tempfile.TemporaryDirectory()
 os.environ["DELTA_DB"] = str(Path(TEMP.name) / "test.db")
+os.environ["DELTA_SECURITY_LOG"] = str(Path(TEMP.name) / "security.log")
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -124,10 +125,10 @@ class Pairing(UserViewTest):
         other.post("/api/register", json={
             "first_name": "Other", "last_name": "User",
             "email": "other@example.com", "email_confirm": "other@example.com",
-            "password": "secret123", "password_confirm": "secret123",
+            "password": "violet tangerine harbor", "password_confirm": "violet tangerine harbor",
             "phone_number": "5555550177",
         })
-        self.login(other, email="other@example.com", password="secret123")
+        self.login(other, email="other@example.com", password="violet tangerine harbor")
         self.assertEqual(other.get("/api/user/drone").json()["connection"], "none")
         self.assertEqual(self.connect(user_view.DEMO_SSID, other).json()["connection"], "connected")
         self.assertEqual(len(user_view._drones), 2)

@@ -3,6 +3,8 @@
 
 import json
 import math
+import os
+import time
 from pathlib import Path
 
 from delta.drone import TILT_SPEED, TURN_SPEED, WALK_SPEED
@@ -20,8 +22,14 @@ class Script:
         {"say": "take me to the fridge"}    type it to the glasses
         {"key": "identify"}                 Space; also "stop"
         {"roam": 3}                         walk to 3 random spots in turn
+        {"goto": [-19.6, -16.2]}            drive to Habitat (x, z) along the navmesh
+                                            (a given route's next stop)
         {"autopilot": 60}                   follow the brain's route, up to 60 s,
                                             until the glasses say "arrived"
+        {"explore": 900}                    the brain explores (E), up to 900 s,
+                                            until it says it is back home
+        {"check_nearby": 3.0, "timeout": 60}   the brain goes to look at what its map
+                                            is unsure of within 3 m, then comes back
         {"wait_for": "ready", "timeout": 300}   until the brain is ready
         {"screenshot": "name"}
         {"score": "name"}                   score the live map (outputs/eval/)
@@ -39,6 +47,12 @@ class Script:
         {"land": true}                      come down and land
         {"tilt": 30}                        tilt the cameras to 30 degrees down
                                             (negative: up; 0: level)
+        {"person": {"name": "p", "ahead": 3, "across": 4, "speed": 0.8}}
+                                            a person walking back and forth
+                                            across the view, 3 m ahead
+        {"box": {"name": "b", "ahead": 2, "side": 0}}
+                                            a box put down 2 m ahead
+        {"remove": "b"}                     take it away (delta/movers.py)
         {"quit": true}
     """
 
@@ -55,14 +69,97 @@ class Script:
         self._arrived = False
         self._turn_speed = TURN_SPEED
         self.label = None
+        self._home = None          # where it started: the dock
+        self._ending = False
+        self._looked = 0.0
+        self._word = None          # the last word DELTA Home sent
+        self.paused = False        # DELTA Home's Pause: hold still, the step kept
 
     def heard(self, kind, text):
         if "arrived" in text.lower() or "can't find" in text.lower():
             self._arrived = True
 
+    def asked(self):
+        """DELTA Home's Pause, Resume, Return home ("finish") or Cancel
+        (through tools/lab_jobs.py): the word in the file DELTA_FINISH names,
+        looked at twice a second. A word counts once, when it changes."""
+        path = os.environ.get("DELTA_FINISH")
+
+        if not path or self._ending or time.monotonic() - self._looked < 0.5:
+            return None
+
+        self._looked = time.monotonic()
+        word = Path(path).read_text().strip() if Path(path).exists() else None
+
+        if word == self._word:
+            return None
+
+        self._word = word
+        return word
+
+    def pause(self, on):
+        """Hold where it is (app._move stops following anything) -- the
+        exploring brain told to stop, and to explore again on Resume."""
+        app = self.app
+
+        if on == self.paused:
+            return
+
+        self.paused = on
+        self.walk = self.turn = 0.0
+        print(f"[script] {'paused' if on else 'resumed'}", flush=True)
+
+        if on:
+            self._was_exploring = app.exploring
+            if app.exploring:
+                app.command("stop", "Paused.")
+            app.note("Paused by DELTA Home: holding here.")
+        else:
+            if getattr(self, "_was_exploring", False):
+                app.command("explore", "Explore: go and look where the map is not sure.")
+            app.note("Resumed.")
+
+    def end(self, how):
+        """Finish: land, drive back to where it started (its dock), and quit --
+        what it scanned so far becomes the map. Cancel: quit where it is."""
+        app = self.app
+        self._ending = True
+        self.walk = self.turn = 0.0
+        app.autopilot = app.exploring = False
+        app.roam = None
+        app.command("stop", "Asked to finish." if how == "finish" else "Cancelled.")
+        print(f"[script] asked to {how}", flush=True)
+
+        if how == "cancel":
+            app.running = False
+            return
+
+        self.steps = self.steps[:self._index + 1] + [
+            {"label": "finish: home to the dock"}, {"land": True},
+            {"goto": list(self._home)}, {"wait": 3}, {"quit": True}]
+        self._done = True
+
     def step(self, dt):
         app = self.app
         self._elapsed += dt
+
+        if self._home is None:
+            here = app.world.drone.floor_position
+            self._home = (float(here.x), float(here.z))
+
+        how = self.asked()
+        if how in ("pause", "resume"):
+            self.pause(how == "pause")
+        elif how in ("finish", "cancel"):
+            self.pause(False)
+            self.end(how)
+            if how == "cancel":
+                return
+
+        # Paused: no step goes on, and no step's clock runs.
+        if self.paused:
+            self._elapsed -= dt
+            return
 
         if not self._done:
             self._continue(dt)
@@ -110,14 +207,43 @@ class Script:
         elif "label" in step:
             self.label = str(step["label"])
             self._done = True
+        elif "person" in step or "box" in step:
+            # Placed relative to where the drone is and faces now, so a
+            # script works in any house.
+            shape = "person" if "person" in step else "box"
+            spec = step[shape]
+            here, forward = app.world.drone.floor_position, app.world.forward
+            left = (forward.z, -forward.x)                    # up x forward: left of the heading
+            ahead, side = float(spec.get("ahead", 2.0)), float(spec.get("side", 0.0))
+            centre = (here.x + forward.x * ahead + left[0] * side, here.z + forward.z * ahead + left[1] * side)
+            half = float(spec.get("across", 0.0)) / 2.0
+            app.movers.add(spec.get("name", shape), shape,
+                           (centre[0] - left[0] * half, centre[1] - left[1] * half),
+                           (centre[0] + left[0] * half, centre[1] + left[1] * half), float(spec.get("speed", 0.0)))
+            self._done = True
+        elif "remove" in step:
+            app.movers.remove(str(step["remove"]))
+            self._done = True
         elif "quit" in step:
             app.running = False
         elif "roam" in step:
             self._roams = int(step["roam"])
             self._roam_mark = None
+        elif "goto" in step:
+            self._roam_mark = None
+            if not app.drive_to(*map(float, step["goto"])):
+                app.note(f"Script: no path to {step['goto']}.")
+                self._done = True
         elif "autopilot" in step:
             self._arrived = False
             app.autopilot = True
+        elif "explore" in step:
+            app.exploring = app.autopilot = True
+            app.command("explore", "Explore: go and look where the map is not sure.")
+        elif "check_nearby" in step:
+            app.exploring = app.autopilot = True
+            app.command("explore", "Check nearby: look at what the map is unsure of close by.",
+                        radius=float(step["check_nearby"]), look_first=False)
         elif "turn" in step:
             self._target = math.radians(float(step["turn"]))
             self._turn_speed = math.radians(float(step.get("speed", math.degrees(TURN_SPEED))))
@@ -209,6 +335,19 @@ class Script:
                     self._roams -= 1
                     app.start_roam()
 
+        elif "goto" in step:
+            # There -- or no progress for 8 s, as roaming gives up.
+            here = app.world.drone.floor_position
+
+            if app.roam is not None:
+                if self._roam_mark is None or math.hypot(here.x - self._roam_mark[0], here.z - self._roam_mark[1]) > 0.1:
+                    self._roam_mark = (here.x, here.z, self._elapsed)
+                elif self._elapsed - self._roam_mark[2] > 8.0:
+                    app.note("Script: stuck on the way; on to the next stop.")
+                    app.roam = None
+
+            self._done = app.roam is None
+
         elif "autopilot" in step:
             if self._arrived or self._elapsed >= float(step["autopilot"]):
                 app.autopilot = False
@@ -223,6 +362,16 @@ class Script:
                     print(f"[route] ended {off:.2f} m from the spot it was sent to "
                           f"({'reached' if off < 0.8 else 'NOT reached'}; routes stop ~0.5 m short)",
                           flush=True)
+
+        elif "explore" in step or "check_nearby" in step:
+            # Done when the brain is home: the window turns exploring off.
+            limit = float(step["explore"]) if "explore" in step else float(step.get("timeout", 60.0))
+
+            if not app.exploring or self._elapsed >= limit:
+                if app.exploring:
+                    app.command("stop", "Script: out of time exploring.")
+                app.exploring = app.autopilot = False
+                self._done = True
 
         elif "wait_for" in step:
             if app.brain is not None and app.brain.error:

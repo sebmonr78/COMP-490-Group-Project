@@ -125,6 +125,8 @@ class Rig:
         baseline:       metres between the stereo pair, centre to centre
         source:         where this came from, for printing
         rangefinder:    the down-facing distance sensor (see rig.json)
+        laser_rangefinder: the narrow laser one beside it (see rig.json)
+        lidar:          the 2D lidar on top of the gimbal (see rig.json)
     """
 
     cameras: tuple
@@ -135,6 +137,8 @@ class Rig:
     baseline: float
     source: str = "config/rig.json"
     rangefinder: dict = None
+    laser_rangefinder: dict = None
+    lidar: dict = None
 
     # -----------------------------------------------------------------
     # Looking things up
@@ -536,6 +540,16 @@ def load(path=None):
         rangefinder={
             key: value
             for key, value in data.get("rangefinder", {}).items()
+            if not key.startswith("_")
+        },
+        laser_rangefinder={
+            key: value
+            for key, value in data.get("laser_rangefinder", {}).items()
+            if not key.startswith("_")
+        },
+        lidar={
+            key: value
+            for key, value in data.get("lidar", {}).items()
             if not key.startswith("_")
         },
     )

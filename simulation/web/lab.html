@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>DELTA — House lab</title>
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="lab.css">
+</head>
+<body class="lab">
+
+<header>
+  <h1>DELTA House lab</h1>
+  <div class="group" id="houses"></div>
+  <a class="link" href="index.html">Map viewer →</a>
+</header>
+
+<div id="status" class="status"></div>
+
+<main class="lab-main">
+  <!-- The house as the simulator has it: move, take out, put in, save. -->
+  <section class="pane editor" id="editorPane">
+    <div class="bar">
+      <span class="label">Version</span>
+      <select id="versionPick"></select>
+      <button id="openSim" title="open the simulator window: the drone at its dock, fly it round; the furniture follows this editor live (no mapping)">Open simulation (live)</button>
+      <span class="grow"></span>
+      <button id="boxes" title="colour each piece by kind over its picture">Boxes</button>
+      <button id="undo" disabled>Undo</button>
+    </div>
+    <div class="bar">
+      <span class="label">Add</span>
+      <select id="addPick"></select>
+      <button id="addGo">Place it</button>
+      <span class="grow"></span>
+      <span class="label">Selected</span>
+      <button id="turnLeft" disabled title="turn 15° (R)">⟲ 15°</button>
+      <button id="turnRight" disabled title="turn -15° (Shift+R)">⟳ 15°</button>
+      <button id="remove" disabled title="take it out (Delete)">Remove</button>
+    </div>
+    <div class="canvasBox"><canvas id="plan"></canvas><div id="planNote" class="note"></div></div>
+    <div class="bar">
+      <input id="versionName" placeholder="name this version, e.g. sofa moved to the window" maxlength="40">
+      <button id="saveVersion" class="primary" disabled>Save as new version</button>
+      <span id="changes" class="dim"></span>
+    </div>
+  </section>
+
+  <!-- Two of the drone's maps compared, big: the newer scan, the changes over it. -->
+  <section class="pane editor hidden" id="comparePane">
+    <div class="bar">
+      <span id="compareTitle" class="small"></span>
+      <span class="grow"></span>
+      <span class="label">Under it</span>
+      <select id="compareUnder">
+        <option value="4_topdown_photo.png">the scan from above</option>
+        <option value="5_floor_plan.png">the floor plan</option>
+      </select>
+      <button id="compareBack">Back to the editor</button>
+    </div>
+    <div class="bar small">
+      <span class="sw r"></span>missing now (was there before)
+      <span class="sw g"></span>new (was not there before)
+      <span class="sw a"></span>changed height
+      <span class="grow"></span>
+      <span class="dim">scroll to zoom · drag to move · double-click to fit</span>
+    </div>
+    <div class="canvasBox"><canvas id="compareCanvas"></canvas><div id="compareNote" class="note"></div></div>
+  </section>
+
+  <!-- The drone's side: its maps of this house, and making new ones. -->
+  <section class="pane side">
+    <h2>Remap with the drone</h2>
+    <div class="row2"><span class="label">House as</span><select id="remapVersion"></select></div>
+    <div class="row2">
+      <button id="remapHouse" class="primary">Remap the whole house</button>
+      <span class="dim">about 40 min</span>
+    </div>
+    <div class="row2">
+      <select id="roomPick"></select>
+      <button id="remapRoom">Remap this room</button>
+      <span class="dim">15–20 min</span>
+    </div>
+    <p class="dim small">The room's outline is the drone's own map's (the newest map below, or the one ticked).
+      The drone flies from its dock to that room, scans it, flies home; the room is then laid into that map.</p>
+
+    <h2>Maps of this house</h2>
+    <table id="mapTable"></table>
+    <div class="row2">
+      <button id="compareGo" disabled>Compare the two ticked</button>
+      <span class="dim small">tick two maps</span>
+    </div>
+    <div class="row2 small">
+      <label for="least">Ignore differences under</label>
+      <select id="least">
+        <option value="0.05">5 cm</option>
+        <option value="0.1">10 cm</option>
+        <option value="0.2">20 cm</option>
+        <option value="0.3" selected>30 cm</option>
+        <option value="0.5">50 cm</option>
+      </select>
+    </div>
+    <p class="dim small">Two scans of the same room never match to the centimetre: a wall drawn a few cm over,
+      a chair seen a hand&#39;s width off. Changes smaller than this (in size, and in how far a thing moved) are
+      taken as that, and not shown.</p>
+
+    <div id="mapShow" class="hidden">
+      <h2 id="mapShowTitle"></h2>
+      <div class="shown"><img id="mapShowImg" alt="the map&#39;s floor plan"><canvas id="mapShowArea"></canvas></div>
+      <div id="mapShowFacts" class="small"></div>
+    </div>
+
+    <div id="compareOut" class="hidden">
+      <h2>What changed</h2>
+      <div id="compareFacts" class="small"></div>
+      <img id="compareImg" alt="the newer floor plan, with what appeared (green), what is gone (red), what changed height (amber)">
+      <div class="legend small"><span class="sw g"></span>appeared <span class="sw r"></span>gone
+        <span class="sw a"></span>changed height</div>
+      <div id="compareThings" class="small"></div>
+    </div>
+  </section>
+</main>
+
+<script type="module" src="js/lab.js"></script>
+</body>
+</html>

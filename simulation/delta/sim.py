@@ -43,6 +43,10 @@ SCORER_SIZE = (320, 200)
 # that open sky does not.
 INDOOR_CEILING = 5.0
 
+# A piece of floor smaller than this, around the dock, is a scrap walled off
+# from the house (a gap behind a sofa): the drone starts on the house floor.
+DOCK_FLOOR_M2 = 4.0
+
 
 def fail(message):
     print(f"[FAIL] {message}")
@@ -77,14 +81,18 @@ def apply_scene(config, scene=None):
     branch, for testing that what works here is not one house's luck.
     """
     scene = scene or os.environ.get("HSSD_SCENE")
+    # A saved version of the house (the House lab's editor: furniture taken
+    # out, put in, moved): its own scene file and navmesh, same walls.
+    version = os.environ.get("HSSD_VERSION", "")
+    named = f"{scene}__{version}" if version else scene
 
     if scene:
         dataset = config["dataset"]
         dataset["scene_id"] = scene
-        dataset["scene_file"] = f"scenes-uncluttered/{scene}.scene_instance.json"
+        dataset["scene_file"] = f"scenes-uncluttered/{named}.scene_instance.json"
         dataset["semantic_file"] = f"semantics/scenes/{scene}.semantic_config.json"
         dataset["stage_file"] = f"stages/{scene}.glb"
-        dataset["drone_navmesh_file"] = f"generated_navmeshes/{scene}_drone.navmesh"
+        dataset["drone_navmesh_file"] = f"generated_navmeshes/{named}_drone.navmesh"
 
     return config
 
@@ -286,14 +294,7 @@ def load_or_generate_navmesh(simulator, navmesh_file, drone_config):
     print("[PASS] Drone navmesh generated")
 
     navmesh_file.parent.mkdir(parents=True, exist_ok=True)
-
-    # Written beside it and then moved into place: two DELTA runs started at
-    # once on a new house both build it, and one must never load the other's
-    # half-written file.
-    partial = navmesh_file.with_name(f"{navmesh_file.name}.{os.getpid()}.partial")
-    simulator.pathfinder.save_nav_mesh(str(partial))
-    if partial.is_file():
-        os.replace(partial, navmesh_file)
+    simulator.pathfinder.save_nav_mesh(str(navmesh_file))
 
     if navmesh_file.is_file():
         print(f"[PASS] Saved: {navmesh_file.name}")
@@ -450,6 +451,92 @@ class Imu:
         )
 
 
+class Gyro:
+    """The flight controller's gyro (Pixhawk 6C class), summed into a heading.
+
+    Calibrated while the drone sits still at power-on, so what is left is a
+    small bias -- 0.02 deg/s, of either sign, wandering by about 0.01 deg/s
+    over minutes -- and a little noise: 1.2 to 1.9 degrees a minute as
+    measured on recorded drives (~/delta-speedtest/sensor_bench.py), 20-30
+    over a 15-minute drive, where the baseboard IMU above (0.1 deg/s) makes
+    90. Pessimistic on purpose: an ICM-42688-P calibrated at rest is put at
+    0.1-1 degree a minute (0.005 deg/s per degree C of warming). Like the
+    IMU, no magnetometer: the zero is arbitrary.
+
+    A simulation of a real sensor, not an oracle -- it reports how far the
+    drone has turned, never which way it faces in the house.
+    """
+
+    def __init__(self, seed=0, bias=0.02, wander=0.01, settle=300.0, noise=0.05):
+        rng = np.random.default_rng(seed)
+
+        self.zero = float(rng.uniform(-math.pi, math.pi))
+        self.bias = math.radians(bias) * float(rng.choice([-1.0, 1.0]))
+        self.wander = math.radians(wander)
+        self.settle = settle
+        self.noise = math.radians(noise)
+        self.rng = rng
+        self.start = None
+        self.last = None
+        self.extra = 0.0
+        self.drift = 0.0
+
+    def read(self, heading, stamp):
+        """Heading reported at `stamp` seconds, drone truly at `heading`."""
+        if self.start is None:
+            self.start, self.last = heading, stamp
+
+        dt = stamp - self.last
+        self.last = stamp
+
+        if dt > 0:
+            self.extra += (-self.extra * dt / self.settle
+                           + self.wander * math.sqrt(2.0 * dt / self.settle) * self.rng.normal())
+            self.drift += (self.bias + self.extra) * dt
+
+        value = self.zero + (heading - self.start) + self.drift + self.rng.normal(0.0, self.noise)
+        return math.atan2(math.sin(value), math.cos(value))
+
+
+class OpticalFlow:
+    """The down-facing optical flow sensor (Matek 3901-L0X class): how fast
+    the ground slides by under it, as the drone's speed over it -- forward
+    and left, m/s.
+
+    It needs to see texture in focus: only flying, with 8 cm to 2 m to the
+    surface under it (its own ToF measures that), and not every frame --
+    poor texture or light loses about one in twenty. Its scale is a few
+    percent off, for good, and its noise grows with speed.
+
+    A simulation of a real sensor, not an oracle -- a speed, never a place.
+    """
+
+    def __init__(self, simulator, below_lens=0.10, seed=0, scale_error=0.03, noise=0.02,
+                 per_speed=0.03, lost=0.05, near=0.08, far=2.0):
+        self.simulator = simulator
+        self.below_lens = below_lens
+        self.rng = np.random.default_rng(seed)
+        self.scale = 1.0 + scale_error * float(self.rng.choice([-1.0, 1.0]))
+        self.noise, self.per_speed, self.lost = noise, per_speed, lost
+        self.near, self.far = near, far
+
+    def read(self, drone, forward, left, flying):
+        """[forward, left] m/s for the drone truly moving at `forward`,
+        `left` m/s, or None when the sensor has nothing to say."""
+        if not flying or self.rng.random() < self.lost:
+            return None
+
+        origin = drone.object.translation - mn.Vector3(0.0, self.below_lens, 0.0)
+        under = first_hit(self.simulator, origin, mn.Vector3(0.0, -1.0, 0.0), self.far, drone.object.object_id)
+
+        if under is None or under < self.near:
+            return None
+
+        speed = np.array([forward, left], float)
+        return [float(v) for v in speed * self.scale
+                + self.rng.normal(0.0, 1.0, 2) * (self.noise + self.per_speed * np.abs(speed))]
+
+
 class Odometer:
     """The cage's axle encoder: how far the drone has rolled, in metres.
 
@@ -534,6 +621,66 @@ class Rangefinder:
         return nearest + float(self.rng.normal(0.0, self.noise))
 
 
+class Lidar:
+    """The spinning 2D lidar on top of the gimbal (config/rig.json).
+
+    One flat, level ring of distances all the way round, beam i at bearing
+    i x 360 / beams degrees from straight ahead, left positive -- turning
+    with the sensor head, as the gimbal does. A distance in metres, or NaN
+    where nothing came back: beyond max_range, inside min_range, a beam the
+    cage's bars block, or a dropout.
+
+    A simulation of a real sensor, not an oracle: it knows distances, not
+    where the drone is or what it is looking at. One ray a beam; 360 take
+    about 10 ms, which is why the camera process casts them when it runs.
+    """
+
+    def __init__(self, spec, simulator, seed=0):
+        self.above_lens = float(spec.get("above_lens", 0.04))
+        self.min_range = float(spec.get("min_range", 0.05))
+        self.max_range = float(spec.get("max_range", 12.0))
+        self.noise = float(spec.get("noise", 0.01))
+        self.noise_per_metre = float(spec.get("noise_per_metre", 0.005))
+        self.dropout = float(spec.get("dropout", 0.0))
+        self.simulator = simulator
+        self.rng = np.random.default_rng(seed)
+
+        beams = int(spec.get("beams", 360))
+        self.bearings = np.radians(np.arange(beams) * 360.0 / beams)
+
+        # Beams the cage's bars block, for good: bearing within half a bar's
+        # width of a shadow, the wrap at +-180 degrees included.
+        half = math.radians(float(spec.get("shadow_width_degrees", 0.0))) / 2.0
+        self.blocked = np.zeros(beams, bool)
+
+        for shadow in spec.get("shadows_degrees", []):
+            off = np.angle(np.exp(1j * (self.bearings - math.radians(float(shadow)))))
+            self.blocked |= np.abs(off) <= half
+
+    def scan(self, centre, heading, ignore_object=None):
+        """Distances round the ring, from the sphere's centre `centre`
+        (Habitat x, y, z) with the sensor head at `heading` (radians, as
+        World.heading). float32, NaN for no return."""
+        origin = mn.Vector3(*[float(v) for v in centre]) + mn.Vector3(0.0, self.above_lens, 0.0)
+        ranges = np.full(len(self.bearings), np.nan, np.float32)
+
+        for i, bearing in enumerate(self.bearings):
+            if self.blocked[i]:
+                continue
+
+            angle = heading + bearing
+            direction = mn.Vector3(-math.sin(angle), 0.0, -math.cos(angle))
+            distance = first_hit(self.simulator, origin, direction, self.max_range, ignore_object)
+
+            if distance is not None and distance >= self.min_range:
+                ranges[i] = distance
+
+        hit = ~np.isnan(ranges)
+        ranges[hit] += self.rng.normal(0.0, 1.0, hit.sum()) * (self.noise + self.noise_per_metre * ranges[hit])
+        ranges[self.rng.random(len(ranges)) < self.dropout] = np.nan
+        return ranges
+
+
 class ClimbRate:
     """The flight controller's vertical speed, m/s, up positive.
 
@@ -597,12 +744,8 @@ class World:
     """
 
     def __init__(self, stage="process", true_depth=False,
-                 viewer_size=(800, 540), viewer_hfov=80.0, rearrange=None):
-        """`rearrange`: a seed to move some furniture before the run starts
-        (house_objects.py), so the run has something to find changed; None
-        leaves the house as HSSD made it. The changes are in `rearranged`."""
-        from delta import house_objects
-        from delta.drone import Drone, find_spot_near
+                 viewer_size=(800, 540), viewer_hfov=80.0):
+        from delta.drone import Drone
 
         self.config = load_project_config()
         self.scene_id = self.config["dataset"]["scene_id"]
@@ -626,46 +769,21 @@ class World:
         )
 
         load_or_generate_navmesh(self.simulator, navmesh_file, self.config["drone"])
+        self.navmesh_file = navmesh_file
 
         self.pathfinder = self.simulator.pathfinder
-        self.categories = house_objects.load_categories(root)
-
-        # Where the drone starts is worked out on the house as HSSD made it,
-        # before anything is moved, so a rearranged run starts in exactly the
-        # same spot as the others and its map lines up with theirs.
-        start = self.start_position()
-        spot = find_spot_near(self.pathfinder, start)
-        self.rearranged = []
-
-        if rearrange is not None:
-            self.rearranged = house_objects.plan_rearrangement(
-                self.simulator, self.pathfinder, self.random_floor_point,
-                floor_y=float(start[1]), keep_clear=[list(start), list(spot)],
-                categories=self.categories, seed=int(rearrange),
-                floor_island=self.floor_island,
-            )
-            house_objects.apply_ops(self.simulator, self.rearranged)
-
-            # The drone must drive round the furniture where it is now. Built
-            # in memory only: the saved navmesh stays the untouched house's.
-            if self.rearranged:
-                self.simulator.recompute_navmesh(self.pathfinder, navmesh_settings_for(self.config["drone"]))
-                if hasattr(self, "_floor_island"):
-                    del self._floor_island      # the islands were numbered afresh
-
-            print(f"Rearranged the house (seed {rearrange}):")
-            print(house_objects.describe(self.rearranged) or "  nothing could be moved")
 
         self.drone = Drone(
             self.simulator, diameter=float(self.config["drone"]["diameter"])
         )
-        self.drone.place_at(spot)
+        self.drone.place_at(self.on_dock())
 
         self.viewer_node = self.simulator.agents[SPECTATOR].scene_node
         self.blocked = False
 
+        # The way the dock faces (set in the Simulator window; 0 if never set).
         self.heading = 0.0
-        self.face(0.0)
+        self.face(self.dock_heading())
 
     # -----------------------------------------------------------------
     # Where it is
@@ -748,14 +866,72 @@ class World:
         )
 
     def start_position(self, seed=7):
-        """The same starting spot every run, so a saved map lines up."""
+        """The same starting spot every run, so a saved map lines up -- the
+        dock. Found once on the house's own navmesh and kept beside it
+        (SCENE_dock.json), so a version of the house with its furniture
+        moved (a different navmesh) still starts the drone on the same dock."""
+        dock = Path(self.navmesh_file).parent / f"{self.scene_id}_dock.json"
+
+        if dock.is_file():
+            return mn.Vector3(*json.loads(dock.read_text())["position"])
+
+        if os.environ.get("HSSD_VERSION"):
+            raise RuntimeError(f"No dock saved for {self.scene_id}: fly the original house once first "
+                               f"(it saves {dock.name})")
+
         self.pathfinder.seed(seed)
         point = self.random_floor_point()
 
         if np.isnan(np.array(point)).any():
             raise RuntimeError("Habitat could not find a navigable starting point")
 
+        dock.write_text(json.dumps({"position": [float(v) for v in point], "seed": seed}))
+
         return point
+
+    def on_dock(self):
+        """Where the drone stands when it is switched on: ON the dock.
+
+        It used to be put about 2 m away, in the first direction with floor
+        (find_spot_near, from the glasses, where the wearer stood back from
+        the camera). So the drone never started where the Simulator showed
+        the dock, and with furniture moved -- a different navmesh -- the
+        first direction with floor could change, and the start with it: the
+        whole map of that flight shifted (House 3, 47 cm). The dock is the
+        map's zero, so it has to be the same spot every flight.
+
+        Only snapped onto the floor (the dock's own piece of it, unless that
+        is a scrap walled off from the house), so a dock placed a few cm
+        into a wall, or under a piece of furniture moved onto it, still
+        starts the drone on the nearest open floor."""
+        from delta.drone import find_spot_near
+
+        dock = mn.Vector3(self.start_position())
+        island = self.pathfinder.get_island(dock)
+
+        if island < 0 or self.pathfinder.island_area(island) < DOCK_FLOOR_M2:
+            island = self.floor_island
+
+        spot = mn.Vector3(self.pathfinder.snap_point(dock, island_index=island))
+
+        if not all(value == value for value in spot):
+            return find_spot_near(self.pathfinder, dock)
+
+        off = math.hypot(spot.x - dock.x, spot.z - dock.z)
+        if off > 0.05:
+            print(f"The dock is not on open floor: the drone starts {off:.2f} m from it", flush=True)
+
+        return spot
+
+    def dock_heading(self):
+        """Radians, the way the drone faces on its dock (SCENE_dock.json's
+        "heading", written when the dock is placed in the Simulator window)."""
+        dock = Path(self.navmesh_file).parent / f"{self.scene_id}_dock.json"
+
+        try:
+            return float(json.loads(dock.read_text()).get("heading", 0.0))
+        except (OSError, ValueError):
+            return 0.0
 
     @property
     def altitude(self):

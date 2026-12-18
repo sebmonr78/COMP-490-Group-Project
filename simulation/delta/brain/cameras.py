@@ -40,9 +40,32 @@ class StereoFrame:
     # below -- floor or furniture, it cannot tell which. None: no echo.
     range_down: Optional[float] = None
 
+    # The narrow laser rangefinder beside it (about 2 degrees, where the
+    # ultrasonic cone is 15, and so blind to walls beside the drone): metres
+    # down, None under its 20 cm minimum or with no return.
+    range_laser: Optional[float] = None
+
     # The flight controller's vertical speed, m/s, up positive (accelerometer
     # and barometer). None if it was not sent.
     climb_rate: Optional[float] = None
+
+    # The flight controller's gyro summed into a heading, radians, from an
+    # arbitrary zero: much steadier than imu_yaw (about 0.02 deg/s of drift
+    # against 0.1). None if it was not sent.
+    gyro_yaw: Optional[float] = None
+
+    # The flight controller's own word that the drone is resting on what is
+    # under it (PX4's land detector). None if it was not sent.
+    landed: Optional[bool] = None
+
+    # The optical flow sensor: the drone's speed over the ground, [forward,
+    # left] m/s. Only flying, and not every frame: None when it saw nothing.
+    flow: Optional[tuple] = None
+
+    # The 2D lidar's ring: metres, beam i at bearing i x 360 / beams degrees
+    # from straight ahead, left positive (config/rig.json); NaN for no
+    # return. None if the drone has no lidar.
+    lidar: Optional[np.ndarray] = None
 
     # The brain's own estimate of how high the drone's underside is above
     # the floor at this frame, filled in by the brain (height.py), so the map
@@ -55,11 +78,6 @@ class StereoFrame:
     true_pose: Optional[tuple] = None
     true_depth: Optional[np.ndarray] = None
     true_altitude: Optional[float] = None
-
-    # ORACLE, simulation only (--objects oracle): what a perfect detector
-    # would report this frame -- each {"label", "xyz" in the left camera's
-    # optical frame, "size"} -- for objects the camera can really see.
-    true_sightings: Optional[list] = None
 
     @property
     def size(self):
@@ -87,9 +105,13 @@ def from_message(message):
         imu_roll=fields.get("imu_roll"),
         odometer=fields.get("odometer"),
         range_down=fields.get("range_down"),
+        range_laser=fields.get("range_laser"),
         climb_rate=fields.get("climb_rate"),
+        gyro_yaw=fields.get("gyro_yaw"),
+        landed=fields.get("landed"),
+        flow=fields.get("flow"),
+        lidar=arrays.get("lidar"),
         true_pose=true_pose,
         true_depth=arrays.get("true_depth"),
         true_altitude=fields.get("true_altitude"),
-        true_sightings=fields.get("true_sightings"),
     )

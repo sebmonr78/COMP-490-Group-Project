@@ -1,41 +1,4 @@
 <!DOCTYPE html>
-<!--
-=============================================================================
-  Login Page
-
-  Page        : login.html   (Design: Log in State Diagram)
-  Date        : Created 2026-10-09
-  Programmer  : Sebastian
-
-  DESCRIPTION
-    The first page of the website. Log in, recover a forgotten email or
-    password, and register a new account. Talks to the endpoints in
-    main.py; a successful login goes to the dashboard (/dashboard).
-
-  IMPORTANT FUNCTIONS (in the script at the bottom of the page)
-    show(screenId)                  switches to one screen of the diagram
-    send(url, body, form)           POSTs JSON; returns {ok, status, data},
-                                    or null after showing the Server Error Box
-    serverError(status, detail)     shows the Server Error Box
-    markField(form, name, text)     marks one bad input, with its message
-    One submit handler per form: log in, forgot email, forgot password,
-    registration.
-
-  IMPORTANT DATA STRUCTURES
-    SCREENS      the ids of the 8 <section>s, one per state of the diagram
-    FIELD_NAMES  input name -> label, for "Please fill out: ..." messages
-
-  ALGORITHMS
-    State machine: every state of the Log in State Diagram is one <section>;
-    show() hides all but one, and any element with data-go="<screen>" moves
-    to that screen. Chosen over separate pages because it mirrors the
-    diagram one-to-one and switches instantly without reloading.
-
-    Validation twice: empty fields are caught in the page before sending
-    (quick feedback), and the backend checks everything again, since a page
-    can be bypassed. The backend names every bad field, and each is marked.
-=============================================================================
--->
 <html lang="en">
 
 <head>
@@ -46,195 +9,121 @@
 
   <style>
 
-    /* Colours used on the page (change them here to restyle it) */
-    :root {
-      --accent: #2563eb;
-      --accent-dark: #1d4ed8;
-      --ink: #111827;
-      --muted: #6b7280;
-      --line: #e5e7eb;
-    }
-
-    html {
-      background: #f3f4f6;
-    }
-
-    /* The whole form sits in one white card in the middle of the page */
-    body {
+    body { 
       font-family: system-ui, sans-serif;
-      color: var(--ink);
-      line-height: 1.45;
-      box-sizing: border-box;
-      max-width: 440px;
-      margin: 3rem auto;
-      padding: 1.75rem 2rem 2rem;
-      background: #fff;
-      border: 1px solid var(--line);
-      border-radius: 14px;
-      box-shadow: 0 4px 18px rgba(0, 0, 0, 0.06);
+      max-width: 420px;
+      margin: 2rem auto;
+      padding: 0 1rem; 
     }
 
-    h1 {
-      margin-bottom: 0;
-      letter-spacing: 0.04em;
-      color: #0f172a;
+    h1 { 
+      margin-bottom: 0; 
     }
 
-    h2 {
-      font-size: 1.2rem;
-      margin: 1.25rem 0 0.25rem;
-    }
-
-    .subtitle {
-      color: var(--muted);
+    .subtitle { 
+      color: #666;
       margin-top: 0.25rem;
     }
 
-    label {
-      display: block;
-      margin-top: 0.9rem;
-      font-size: 0.9rem;
-      font-weight: 500;
+    label { 
+      display: block; 
+      margin-top: 0.9rem; 
+      font-size: 0.9rem; 
     }
 
-    input {
-      display: block;
-      width: 100%;
-      box-sizing: border-box;
-      margin-top: 0.3rem;
-      padding: 0.6rem 0.7rem;
-      font: inherit;
-      border: 1px solid #cbd5e1;
-      border-radius: 8px;
-      background: #fff;
+    input { 
+      display: block; 
+      width: 100%; 
+      box-sizing: border-box; 
+      margin-top: 0.3rem; 
+      padding: 0.55rem; 
+      font: inherit; 
+      border: 1px solid #bbb;
+      border-radius: 6px; 
     }
 
-    input:focus {
-      outline: none;
-      border-color: var(--accent);
-      box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.2);
-    }
-
-    input.bad {
+    input.bad { 
       border-color: #c62828;
       background: #fff5f5;
     }
 
-    .field-error {
+    .field-error { 
       color: #c62828;
-      font-size: 0.8rem;
-      margin: 0.25rem 0 0;
+      font-size: 0.8rem; 
+      margin: 0.25rem 0 0; 
     }
 
-    button {
+    button { 
       margin-top: 1.2rem;
       padding: 0.6rem 1rem;
-      font: inherit;
-      font-weight: 500;
-      border: 1px solid var(--accent);
-      border-radius: 8px;
-      background: var(--accent);
-      color: #fff;
-      cursor: pointer;
-      transition: background 0.15s, border-color 0.15s;
-    }
-
-    button:hover:not(:disabled) {
-      background: var(--accent-dark);
-      border-color: var(--accent-dark);
-    }
-
-    /* The main button of a form fills the width of the card */
-    form button[type="submit"] {
-      width: 100%;
+      font: inherit; 
+      border: 1px solid #222;
+      border-radius: 6px; 
+      background: #222; 
+      color: #fff; 
+      cursor: pointer; 
     }
 
     button.secondary {
-      background: #fff;
-      color: var(--ink);
-      border-color: #d1d5db;
+      background: #fff; 
+      color: #222; 
     }
 
-    button.secondary:hover:not(:disabled) {
-      background: #f3f4f6;
-      border-color: #9ca3af;
-    }
-
-    button:disabled {
+    button:disabled { 
       opacity: 0.6;
-      cursor: wait;
+      cursor: wait; 
     }
 
-    button:focus-visible, a:focus-visible {
-      outline: 2px solid var(--accent);
-      outline-offset: 2px;
+    .links { 
+      margin-top: 1rem; 
+      display: flex; 
+      gap: 1.25rem; 
     }
 
-    .links {
-      margin-top: 1rem;
-      display: flex;
-      gap: 1.25rem;
-    }
-
-    .links a {
-      color: var(--accent-dark);
+    .links a { 
+      color: #1a5fb4;
       font-size: 0.9rem;
       cursor: pointer;
     }
 
-    .links a:hover {
-      text-decoration: underline;
+    .error { 
+      color: #c62828; 
+      background: #fbd5d5; 
+      padding: 0.6rem; 
+      border-radius: 6px; 
+      margin-top: 1rem; 
     }
 
-    .error {
-      color: #c62828;
-      background: #fbd5d5;
-      padding: 0.6rem;
-      border-radius: 8px;
-      margin-top: 1rem;
-    }
-
-    .box {
+    .box { 
       border: 1px solid #ddd;
-      border-radius: 10px;
-      padding: 1rem 1.25rem;
-      margin-top: 1rem;
+      border-radius: 8px; 
+      padding: 1rem 1.25rem; 
+      margin-top: 1rem; 
     }
 
-    .box.ok {
-      background: #d4f5dc;
-      border-color: #9fd8ac;
+    .box.ok { 
+      background: #d4f5dc; 
+      border-color: #9fd8ac; 
     }
 
-    .box.server {
+    .box.server { 
       background: #fbd5d5;
-      border-color: #e6a3a3;
+      border-color: #e6a3a3; 
     }
 
-    .shown-email {
+    .shown-email { 
       font-weight: 600;
-      word-break: break-all;
+      word-break: break-all; 
     }
 
-    .divider {
-      border-top: 1px solid var(--line);
-      margin-top: 1.5rem;
-      padding-top: 0.5rem;
+    .divider { 
+      border-top: 1px solid #ddd; 
+      margin-top: 1.5rem; 
+      padding-top: 0.5rem; 
     }
 
-    [hidden] {
-      display: none !important;
-    }
-
-    /* On a phone the card fills the screen */
-    @media (max-width: 480px) {
-      body {
-        margin: 0;
-        min-height: 100vh;
-        border: 0;
-        border-radius: 0;
-        box-shadow: none;
-      }
+    [hidden] { 
+      display: none !important; 
     }
 
   </style>
@@ -358,11 +247,6 @@
       password_confirm: "Confirm password", phone_number: "Phone number",
     };
 
-    /**
-     * Shows one screen (a state of the diagram) and hides the others.
-     * Clears old errors and puts the cursor in the screen's first input.
-     * @param {string} screenId  id of the <section> to show, one of SCREENS
-     */
     function show(screenId) {
       for (const id of SCREENS) {
         document.getElementById(id).hidden = (id !== screenId);
@@ -374,18 +258,12 @@
       if (firstInput) firstInput.focus();
     }
 
-    /**
-     * Shows a message in an error box.
-     * @param {string} id    id of the error element
-     * @param {string} text  the message
-     */
     function showError(id, text) {
       const box = document.getElementById(id);
       box.textContent = text;
       box.hidden = false;
     }
 
-    /** Hides every error box and removes every field mark. */
     function clearErrors() {
       document.querySelectorAll(".error").forEach(box => { box.hidden = true; });
       document.querySelectorAll(".field-error").forEach(note => note.remove());
@@ -397,15 +275,8 @@
       el.addEventListener("click", () => show(el.dataset.go));
     });
 
-    /**
-     * POSTs JSON to the backend. The form's submit button is disabled meanwhile.
-     * A 500 or no connection at all goes straight to the Server Error Box.
-     * @param {string} url              the endpoint, e.g. "/api/login"
-     * @param {Object} body             sent as JSON
-     * @param {HTMLFormElement} form    the form being submitted
-     * @returns {Promise<{ok: boolean, status: number, data: Object}|null>}
-     *          the answer, or null if the Server Error Box was shown
-     */
+    // Sends JSON to the backend. Returns { ok, status, data }.
+    // A 500 or no connection at all goes straight to the Server Error Box.
     async function send(url, body, form) {
       const button = form.querySelector("button[type=submit]");
       button.disabled = true;
@@ -434,11 +305,6 @@
       }
     }
 
-    /**
-     * Shows the Server Error Box.
-     * @param {number|null} status  HTTP status, or null if the server was unreachable
-     * @param {string|Object} detail  the server's message, shown if it is text
-     */
     function serverError(status, detail) {
       show("server-error-box");
       document.getElementById("server-error-message").textContent =
@@ -523,12 +389,6 @@
     });
 
     // ---------- Registration ----------
-    /**
-     * Marks one registration input as wrong, with its message under it.
-     * @param {HTMLFormElement} form  the registration form
-     * @param {string} name           the input's name, e.g. "email"
-     * @param {string} [text]         the message; none just outlines the box
-     */
     function markField(form, name, text) {
       const input = form.elements[name];
       if (!input) return;

@@ -13,6 +13,18 @@ safely first.
 This README takes a machine with nothing on it to a running 3D house with a
 drone in it. Set aside about **2 hours**, most of it downloading.
 
+**The quick way.** On Linux or WSL2, from a clone of this repository:
+
+```bash
+cd ~/COMP-490-Group-Project/simulation && bash start_delta.sh
+```
+
+It checks each piece below in order, says what is missing and how big it is,
+asks before installing anything, and then starts DELTA with the full brain
+(Depth Anything 3 + RTAB-Map). `--light` uses the sim's true depth instead,
+and `--check` only looks. The sections below are what it does, step by step,
+for when something needs doing by hand.
+
 ---
 
 ## 1. What you are installing, and why
@@ -395,19 +407,6 @@ and the size of the 2D map, the 3D replica and RTAB-Map's database.
 
 Without `--fresh` the brain starts from the map it saved last time.
 
-**Several at once.** Each run needs its own brain port and its own map, so
-add `--run NAME` to every run after the first:
-
-```bash
-bash run_drone.sh --run alice --fresh
-```
-
-Its map and log go to `outputs/runs/alice/` instead of `outputs/memory` and
-`outputs/logs/`, and it picks the next free port by itself (47569, 47570, and
-so on up to 47599). A second run on a map already in use is refused and says
-so. The website gives each of its runs a name and port of its own
-(`web-1` on 47600, `web-2` on 47601, and so on).
-
 **One part at a time.** Each part of the brain can be swapped for the
 simulator's ground truth, so that one part can be checked on its own:
 
@@ -429,8 +428,6 @@ the position being wrong. The general switches, for `run_drone.sh` too:
 | `--script FILE` | drive from a script (`tests/scripts/`) |
 | `--trace FILE` | log position error and RTAB-Map health |
 | `--headless` | no window |
-| `--run NAME` | a run of its own: map and log in `outputs/runs/NAME/`, next to other runs |
-| `--port N` | the brain's port (default: 47569 or the next free one) |
 
 **This is the real test of the setup.** `check_setup.py` can report READY on
 a machine that still cannot draw anything. If this window opens and the map
@@ -642,7 +639,10 @@ harmless.
 | Window opens black, or everything is slow | rendering on the CPU | `echo $GALLIUM_DRIVER` must say `d3d12` (section 9) |
 | Drone will not take off | no room overhead | drive it out from under the furniture and press `1` again |
 | "Waiting for the brain..." never ends | the brain failed to start | read `outputs/logs/brain.log` |
-| `Another DELTA is already using the map in ...` | a second run on the same map | add `--run NAME` to run beside it, or close the other first |
+| "The window stopped for N s" | something held the window's loop | `outputs/logs/window-stalls.log` has what every thread was doing; paste it |
+| "the 3D panel ... started its painter again" | a 3D picture took over 10 s | `outputs/logs/painter-stalls.log` has where; the window carries on |
+| A window that will not close | it is frozen and cannot run its own Esc or X | `pkill -9 -f demo/run_drone.py`; the brain still saves the map |
+| `Another DELTA brain is already running` | a second run was started | close the other window first; two runs share one port |
 | `No RTAB-Map bridge` | the bridge was never compiled | `bash setup/setup_rtabmap.sh` |
 | No map appears | the floor was never seen, so depth had no scale | drive where the floor is in view |
 | Camera height reads far too low | the cameras are not level | `measured.pitch` in `config/rig.json` must be 0 -- read the note there |

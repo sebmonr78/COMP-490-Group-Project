@@ -1,5 +1,7 @@
 """Checks for the DELTA app: login, logout, per-user data, the lockout,
-password reset, the reset email, and simulations running side by side.
+password reset, the reset email, simulations running side by side, and the
+security features (password rules, headers, same-site check, the security
+log, and the simulation window carried through the website's port).
 
     cd app
     python3 test_app.py
@@ -25,6 +27,7 @@ from unittest import mock
 # a real email setup on this computer can't leak into the tests.
 TEMP = tempfile.TemporaryDirectory()
 os.environ["DELTA_DB"] = str(Path(TEMP.name) / "test.db")
+os.environ["DELTA_SECURITY_LOG"] = str(Path(TEMP.name) / "security.log")
 for name in list(os.environ):
     if name.startswith("DELTA_SMTP") or name == "DELTA_BASE_URL":
         del os.environ[name]
@@ -52,7 +55,7 @@ def login(client, email, password):
     return client.post("/api/login", json={"email": email, "password": password})
 
 
-def register(client, email, password="secret123", phone="5555550199"):
+def register(client, email, password="violet tangerine harbor", phone="5555550199"):
     return client.post("/api/register", json={
         "first_name": "Test", "last_name": "User",
         "email": email, "email_confirm": email,
@@ -169,7 +172,7 @@ class EachUserSeesOnlyTheirOwnData(AppTest):
 
     def test_a_new_user_sees_an_empty_dashboard(self):
         self.assertEqual(register(self.client, "new@example.com").status_code, 201)
-        self.assertEqual(login(self.client, "new@example.com", "secret123").status_code, 200)
+        self.assertEqual(login(self.client, "new@example.com", "violet tangerine harbor").status_code, 200)
         self.assertEqual(self.client.get("/api/drones").json(), [])
         self.assertEqual(self.client.get("/api/sessions").json(), [])
 
@@ -183,14 +186,14 @@ class EachUserSeesOnlyTheirOwnData(AppTest):
 
     def test_me_is_each_users_own_info(self):
         register(self.client, "new@example.com")
-        login(self.client, "new@example.com", "secret123")
+        login(self.client, "new@example.com", "violet tangerine harbor")
         me = self.client.get("/api/me").json()
         self.assertEqual(me["email"], "new@example.com")
         self.assertEqual(me["first_name"], "Test")
 
     def test_somebody_elses_scan_is_not_found(self):
         register(self.client, "new@example.com")
-        login(self.client, "new@example.com", "secret123")
+        login(self.client, "new@example.com", "violet tangerine harbor")
         response = self.client.get("/api/sessions/2/changes")
         self.assertEqual(response.status_code, 404)
         self.assertEqual(response.json()["detail"], "Scan not found")
@@ -235,7 +238,7 @@ class Lockout(AppTest):
     def test_one_email_being_locked_does_not_lock_another(self):
         register(self.client, "other@example.com")
         self.wrong_tries(DEMO["email"], 5)
-        self.assertEqual(login(self.client, "other@example.com", "secret123").status_code, 200)
+        self.assertEqual(login(self.client, "other@example.com", "violet tangerine harbor").status_code, 200)
 
     def test_a_different_computer_is_not_locked_out(self):
         self.wrong_tries(DEMO["email"], 5)   # this computer is locked for that email
@@ -256,9 +259,16 @@ class Lockout(AppTest):
 
 
 class PasswordReset(AppTest):
-    def test_unknown_email_or_wrong_phone_is_404(self):
-        self.assertEqual(ask_for_reset(self.client, "nobody@example.com")[0].status_code, 404)
-        self.assertEqual(ask_for_reset(self.client, phone="5555550111")[0].status_code, 404)
+    def test_unknown_email_or_wrong_phone_gets_the_same_answer(self):
+        # The same answer as a match, so the form can't tell anyone which emails have accounts
+        right = ask_for_reset(self.client)[0]
+        main.RESET_TOKENS.clear()
+        for response, printed in (ask_for_reset(self.client, "nobody@example.com"),
+                                  ask_for_reset(self.client, phone="5555550111")):
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.json(), right.json())
+            self.assertNotIn("reset-password?token=", printed)
+        self.assertEqual(main.RESET_TOKENS, {})
 
     def test_without_email_settings_the_link_is_printed(self):
         response, printed = ask_for_reset(self.client)
@@ -270,32 +280,34 @@ class PasswordReset(AppTest):
         ask_for_reset(self.client)
         token = next(iter(main.RESET_TOKENS))
         self.assertEqual(self.client.get("/reset-password").status_code, 200)
-        self.assertEqual(new_password(self.client, token, "brandnew123").status_code, 200)
+        self.assertEqual(new_password(self.client, token, "brand new lantern 77").status_code, 200)
         self.assertEqual(login(self.client, **DEMO).status_code, 401)  # old one is dead
-        self.assertEqual(login(self.client, DEMO["email"], "brandnew123").status_code, 200)
+        self.assertEqual(login(self.client, DEMO["email"], "brand new lantern 77").status_code, 200)
         self.assertEqual(new_password(self.client, token, "another123").status_code, 400)
 
     def test_bad_new_passwords_are_refused_and_the_link_survives(self):
         ask_for_reset(self.client)
         token = next(iter(main.RESET_TOKENS))
         self.assertEqual(new_password(self.client, token, "short").status_code, 400)
-        self.assertEqual(new_password(self.client, token, "longenough1", "different1").status_code, 400)
-        self.assertEqual(new_password(self.client, token, "longenough1").status_code, 200)
+        self.assertEqual(new_password(self.client, token, "password1234").status_code, 400)      # common
+        self.assertEqual(new_password(self.client, token, "demo of the year").status_code, 400)  # their name
+        self.assertEqual(new_password(self.client, token, "quiet orbit lemonade", "different").status_code, 400)
+        self.assertEqual(new_password(self.client, token, "quiet orbit lemonade").status_code, 200)
 
     def test_an_expired_or_made_up_link_is_refused(self):
         ask_for_reset(self.client)
         token = next(iter(main.RESET_TOKENS))
         user_id, _ = main.RESET_TOKENS[token]
         main.RESET_TOKENS[token] = (user_id, time.time() - 1)
-        self.assertEqual(new_password(self.client, token, "brandnew123").status_code, 400)
-        self.assertEqual(new_password(self.client, "made-up", "brandnew123").status_code, 400)
+        self.assertEqual(new_password(self.client, token, "brand new lantern 77").status_code, 400)
+        self.assertEqual(new_password(self.client, "made-up", "brand new lantern 77").status_code, 400)
         self.assertEqual(login(self.client, **DEMO).status_code, 200)  # nothing changed
 
     def test_a_reset_logs_out_browsers_that_were_signed_in(self):
         other_browser = TestClient(main.app)
         self.assertEqual(login(other_browser, **DEMO).status_code, 200)
         ask_for_reset(self.client)
-        new_password(self.client, next(iter(main.RESET_TOKENS)), "brandnew123")
+        new_password(self.client, next(iter(main.RESET_TOKENS)), "brand new lantern 77")
         self.assertEqual(other_browser.get("/api/drones").status_code, 401)
 
 
@@ -350,7 +362,7 @@ class ResetEmail(AppTest):
         self.assertIn("15 minutes", body)
         found = re.search(r"https://delta\.example\.com/reset-password\?token=([\w-]+)", body)
         self.assertIsNotNone(found)
-        self.assertEqual(new_password(self.client, found.group(1), "brandnew123").status_code, 200)
+        self.assertEqual(new_password(self.client, found.group(1), "brand new lantern 77").status_code, 200)
 
     def test_a_mail_server_that_is_not_there_gives_a_500_and_no_usable_link(self):
         with self.settings(DELTA_SMTP_HOST="127.0.0.1", DELTA_SMTP_PORT="1"):
@@ -424,7 +436,7 @@ class SimulationsSideBySide(AppTest):
 
     def test_three_sessions_run_at_once_each_with_its_own_slot(self):
         register(self.client, "second@example.com")
-        browsers = [self.browser(), self.browser(), self.browser("second@example.com", "secret123")]
+        browsers = [self.browser(), self.browser(), self.browser("second@example.com", "violet tangerine harbor")]
 
         for client in browsers:
             self.assertEqual(client.post("/api/simulations/wait/start").status_code, 200)
@@ -487,7 +499,7 @@ class SimulationsSideBySide(AppTest):
 
         _, printed = ask_for_reset(self.client)
         token = re.search(r"token=([\w-]+)", printed).group(1)
-        self.assertEqual(new_password(self.client, token, "brandnew123").status_code, 200)
+        self.assertEqual(new_password(self.client, token, "brand new lantern 77").status_code, 200)
         self.assertIsNotNone(process.wait(timeout=10))
 
     def test_the_twin_flight_shows_its_numbers_and_plot_to_its_own_session_only(self):
@@ -624,7 +636,7 @@ class DeltaMapsAreSaved(AppTest):
         self.assertTrue(kept.is_file())
 
         register(self.client, "other@example.com")
-        other = self.browser("other@example.com", "secret123")
+        other = self.browser("other@example.com", "violet tangerine harbor")
         self.assertEqual(other.get(f"/api/sessions/{scan}/change-map").status_code, 404)
 
     def test_a_move_is_drawn_from_where_it_was(self):
@@ -660,7 +672,7 @@ class DeltaMapsAreSaved(AppTest):
         self.run_and_stop(client)
         scan = client.get("/api/sessions").json()[0]["session_id"]
         register(self.client, "other@example.com")
-        other = self.browser("other@example.com", "secret123")
+        other = self.browser("other@example.com", "violet tangerine harbor")
         self.assertEqual(other.get(f"/api/sessions/{scan}/map").status_code, 404)
         self.assertEqual(other.get("/api/sessions").json(), [])
 
@@ -691,7 +703,7 @@ class DeltaMapsAreSaved(AppTest):
 
     def test_another_user_does_not_see_it(self):
         register(self.client, "other@example.com")
-        other = self.browser("other@example.com", "secret123")
+        other = self.browser("other@example.com", "violet tangerine harbor")
         self.run_and_stop(self.browser())
         self.assertEqual(self.scans(other), [])
 
@@ -897,6 +909,197 @@ class DeltaMapsAreSaved(AppTest):
         user_id = login(self.client, **DEMO).json()["user_id"]
         token = self.client.cookies.get(main.SESSION_COOKIE)
         self.assertEqual(simulations.user_for_session(token), user_id)
+
+
+class PasswordRules(AppTest):
+    """New passwords: 12+ characters, not common, not the person's name (passwords.py)."""
+
+    def register_with(self, password):
+        response = register(self.client, "new@example.com", password, phone="5555550123")
+        return response.status_code, (response.json().get("detail") or {}).get("fields", {}).get("password")
+
+    def test_weak_passwords_are_refused_at_registration(self):
+        for weak in ("short1!", "password1234", "iloveyou2024!", "aaaaaaaaaaaa",
+                     "abcdefghijkl", "test user rocks", "new@example.com!"):
+            status, why = self.register_with(weak)
+            self.assertEqual(status, 400, weak)
+            self.assertTrue(why, weak)
+
+    def test_a_long_unusual_password_is_fine(self):
+        self.assertEqual(self.register_with("copper kettle midnight")[0], 201)
+
+    def test_a_huge_password_is_refused_before_it_is_hashed(self):
+        status, why = self.register_with("x" * 10000)
+        self.assertEqual(status, 400)
+        self.assertIn("at most", why)
+
+    def test_an_old_weaker_hash_is_upgraded_at_login(self):
+        import hashlib, passwords
+        salt = bytes(16)
+        old = "pbkdf2_sha256$200000$" + salt.hex() + "$" + hashlib.pbkdf2_hmac(
+            "sha256", DEMO["password"].encode(), salt, 200000).hex()
+        conn = db.connect()
+        with conn:
+            conn.execute("UPDATE User SET password_hash = ? WHERE email = ?", (old, DEMO["email"]))
+        conn.close()
+
+        self.login_demo()
+        conn = db.connect()
+        stored = conn.execute("SELECT password_hash FROM User WHERE email = ?", (DEMO["email"],)).fetchone()[0]
+        conn.close()
+        self.assertTrue(stored.startswith(f"pbkdf2_sha256${passwords.ITERATIONS}$"))
+        self.assertFalse(passwords.needs_rehash(stored))
+        self.assertEqual(login(TestClient(main.app), **DEMO).status_code, 200)   # still the same password
+
+
+class ForgotEmail(AppTest):
+    """The "forgot email" form no longer shows anyone the address."""
+
+    def ask(self, phone):
+        printed = StringIO()
+        with redirect_stdout(printed):
+            response = self.client.post("/api/recover-email", json={"phone_number": phone})
+        return response, printed.getvalue()
+
+    def test_the_answer_is_the_same_and_never_has_the_email(self):
+        known, printed_known = self.ask(DEMO_PHONE)
+        unknown, printed_unknown = self.ask("5555559999")
+        self.assertEqual((known.status_code, unknown.status_code), (200, 200))
+        self.assertEqual(known.json(), unknown.json())
+        self.assertNotIn(DEMO["email"], known.text)
+        # Without email settings, the address goes to the server terminal, as reset links do
+        self.assertIn(DEMO["email"], printed_known)
+        self.assertNotIn("@", printed_unknown)
+
+    def test_with_email_settings_the_address_is_emailed_to_it(self):
+        with mock.patch.object(main.mailer, "send_email_reminder", return_value=True) as sent:
+            self.ask(DEMO_PHONE)
+        sent.assert_called_once_with(DEMO["email"])
+
+
+class WebSecurity(AppTest):
+    """Headers, the same-site check, the cookie and the security log (security.py)."""
+
+    def test_every_page_and_answer_has_the_security_headers(self):
+        self.login_demo()
+        for path in ("/", "/dashboard", "/user", "/api/me"):
+            headers = self.client.get(path).headers
+            self.assertIn("default-src 'self'", headers["content-security-policy"], path)
+            self.assertIn("frame-ancestors 'self'", headers["content-security-policy"], path)
+            self.assertEqual(headers["x-content-type-options"], "nosniff", path)
+            self.assertEqual(headers["x-frame-options"], "SAMEORIGIN", path)
+        self.assertEqual(self.client.get("/api/me").headers["cache-control"], "no-store")
+
+    def test_a_change_asked_for_by_another_site_is_refused(self):
+        self.login_demo()
+        evil = {"Origin": "https://evil.example"}
+        self.assertEqual(self.client.post("/api/logout", headers=evil).status_code, 403)
+        self.assertEqual(self.client.get("/api/me").status_code, 200)        # still logged in
+        self.assertEqual(self.client.post("/api/logout", headers={"Referer": "https://evil.example/page"}).status_code, 403)
+        self.assertEqual(self.client.post("/api/logout", headers={"Origin": "null"}).status_code, 403)
+        # From our own page (or from no page at all, like curl): fine
+        self.assertEqual(self.client.post("/api/logout", headers={"Origin": "http://testserver"}).status_code, 200)
+
+    def test_the_cookie_is_secure_on_https_only(self):
+        plain = login(self.client, **DEMO).headers["set-cookie"]
+        secure = login(TestClient(main.app, base_url="https://testserver"), **DEMO).headers["set-cookie"]
+        for cookie in (plain, secure):
+            self.assertIn("HttpOnly", cookie)
+            self.assertIn("SameSite=lax", cookie)
+        self.assertNotIn("Secure", plain)
+        self.assertIn("Secure", secure)
+
+    def test_logins_and_lockouts_are_logged_without_passwords(self):
+        log = Path(os.environ["DELTA_SECURITY_LOG"])
+        before = log.read_text() if log.exists() else ""
+        for _ in range(main.MAX_LOGIN_FAILURES):
+            login(self.client, DEMO["email"], "wrong-guess-123")
+        lines = log.read_text()[len(before):]
+        self.assertIn("event=login_failed", lines)
+        self.assertIn("email=demo@example.com", lines)
+        self.assertIn("event=lockout", lines)
+        self.assertNotIn("wrong-guess-123", lines)
+
+
+class ViewerThroughTheWebsite(AppTest):
+    """A run's window, through /viewer/<port>/ behind login (viewer.py)."""
+
+    def setUp(self):
+        super().setUp()
+        # noVNC's files: a stand-in folder
+        self.novnc = Path(tempfile.mkdtemp())
+        (self.novnc / "vnc.html").write_text("<title>noVNC</title>")
+        (self.novnc / "app").mkdir()
+        (self.novnc / "app" / "ui.js").write_text("// ui")
+        os.environ["DELTA_NOVNC_DIR"] = str(self.novnc)
+
+        # The "VNC server": echoes what it is sent, so the bridge can be checked
+        import socket, threading
+        self.vnc = socket.socket()
+        self.vnc.bind(("127.0.0.1", 0))
+        self.vnc.listen(1)
+
+        def echo():
+            try:
+                connection, _ = self.vnc.accept()
+                with connection:
+                    while data := connection.recv(4096):
+                        connection.sendall(data[::-1])
+            except OSError:
+                pass
+        threading.Thread(target=echo, daemon=True).start()
+
+        self.login_demo()
+        token = self.client.cookies.get(main.SESSION_COOKIE)
+        screen = mock.Mock(port=6080, vnc_port=self.vnc.getsockname()[1])
+        simulations._runs[token] = {"status": "running", "screen": screen, "process": None}
+        self.token = token
+
+    def tearDown(self):
+        simulations._runs.pop(self.token, None)
+        os.environ.pop("DELTA_NOVNC_DIR", None)
+        self.vnc.close()
+        shutil.rmtree(self.novnc, ignore_errors=True)
+
+    def test_the_owner_gets_novncs_files(self):
+        self.assertEqual(self.client.get("/viewer/6080/vnc.html").text, "<title>noVNC</title>")
+        self.assertEqual(self.client.get("/viewer/6080/app/ui.js").text, "// ui")
+
+    def test_nobody_else_gets_them(self):
+        self.assertEqual(TestClient(main.app).get("/viewer/6080/vnc.html").status_code, 404)   # not logged in
+        register(self.client, "other@example.com")
+        other = TestClient(main.app)
+        login(other, "other@example.com", "violet tangerine harbor")
+        self.assertEqual(other.get("/viewer/6080/vnc.html").status_code, 404)                   # not their run
+        self.assertEqual(self.client.get("/viewer/6081/vnc.html").status_code, 404)             # no run there
+
+    def test_nothing_outside_the_novnc_folder(self):
+        secret = self.novnc.parent / "secret.txt"
+        secret.write_text("no")
+        for path in ("/viewer/6080/../secret.txt", "/viewer/6080/%2e%2e/secret.txt",
+                     "/viewer/6080/..%2fsecret.txt", "/viewer/6080/app/../../secret.txt"):
+            response = self.client.get(path)
+            self.assertNotEqual(response.text, "no", path)
+
+    def test_the_window_is_carried_both_ways(self):
+        with self.client.websocket_connect("/viewer/6080/websockify", subprotocols=["binary"],
+                                           headers={"Origin": "http://testserver"}) as socket_:
+            self.assertEqual(socket_.accepted_subprotocol, "binary")
+            socket_.send_bytes(b"RFB 003.008")
+            self.assertEqual(socket_.receive_bytes(), b"800.300 BFR")
+
+    def test_the_window_refuses_other_sites_and_other_people(self):
+        from starlette.websockets import WebSocketDisconnect
+
+        with self.assertRaises(WebSocketDisconnect) as refused:
+            with self.client.websocket_connect("/viewer/6080/websockify",
+                                               headers={"Origin": "https://evil.example"}) as socket_:
+                socket_.receive_bytes()
+        self.assertEqual(refused.exception.code, 1008)
+
+        with self.assertRaises(WebSocketDisconnect):
+            with TestClient(main.app).websocket_connect("/viewer/6080/websockify") as socket_:
+                socket_.receive_bytes()
 
 
 if __name__ == "__main__":

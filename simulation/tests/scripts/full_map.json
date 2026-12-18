@@ -1,0 +1,35 @@
+[
+  {"wait_for": "ready", "timeout": 300},
+  {"wait": 3},
+
+  {"label": "cameras up, look around"},
+  {"tilt": -30},
+  {"turn": 360},
+
+  {"label": "roam, rolling"},
+  {"roam": 4},
+
+  {"label": "fly up, cameras down, look around"},
+  {"tilt": 30},
+  {"fly": 1.2},
+  {"turn": 360},
+
+  {"label": "land, cameras up"},
+  {"land": true},
+  {"tilt": -30},
+
+  {"label": "roam again"},
+  {"roam": 4},
+
+  {"label": "look around again"},
+  {"turn": 360},
+  {"wait": 4},
+
+  {"score": "full_map"},
+  {"build_replica": true},
+  {"wait": 8},
+  {"score_replica": "full_replica"},
+  {"score_rooms": "full_rooms"},
+  {"screenshot": "full_map"},
+  {"quit": true}
+]

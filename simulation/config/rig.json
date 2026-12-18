@@ -16,11 +16,23 @@
   ],
 
   "hardware": {
-    "baseboard": "Luxonis OAK-FFC-4P",
-    "camera_module": "OAK-FFC-AR0234-M12",
-    "sensor": "AR0234, colour global shutter, 1920x1200, M12 mount",
-    "lens": "PENDING -- M12, target ~120 HFOV, not the stock lens",
-    "gimbal": "PENDING -- 2-axis, holds the pair level as the shell rolls"
+    "_comment": [
+      "DELTA's parts list (~/delta-video/calc.py; physical-drone/config/body.json).",
+      "This file was ported from the glasses, whose cameras were a Luxonis",
+      "OAK-FFC-4P with AR0234 modules: DELTA has neither. The numbers below",
+      "under capture and process are STILL the glasses' (1920x1200, 960x600)",
+      "and are to be switched to the OV9281's, with a before/after test --",
+      "see sim_matches_parts_list."
+    ],
+    "stereo": "2x OV9281 (mono, global shutter, 1280x800) + sync board, Pi camera port 1",
+    "colour": "OV9782 colour camera (global shutter, 1280x800), Pi camera port 2",
+    "computer": "Raspberry Pi 5; heading and tilt from the Pixhawk 6C Mini's IMU",
+    "lidar": "LDROBOT LD06",
+    "close_range": "4x VL53L8CX ToF ring (front, back, left, right)",
+    "lens": "PENDING -- M12, target ~120 HFOV",
+    "camera_tilt": "NOT IN THE PARTS LIST -- the sim's cameras tilt up and down; a tilt servo is a hardware decision to make",
+    "cage": "45 cm ball in the parts list; the sim's drone is a 30 cm sphere",
+    "sim_matches_parts_list": false
   },
 
   "capture": {
@@ -109,6 +121,63 @@
     "min_range": 0.02,
     "max_range": 4.0,
     "noise": 0.005
+  },
+
+  "laser_rangefinder": {
+   "_comment": [
+    "A second down-facing distance sensor beside the first: a laser",
+    "time-of-flight one (TF-Luna class, in the parts list). Its beam is about",
+    "2 degrees wide where the ultrasonic one's is 15: hovering 17 cm from a",
+    "wall, the ultrasonic cone reached the wall 1.28 m down and, from 1.2 m",
+    "up, that was its nearest echo -- the brain took the wall for a 1 m tall",
+    "something under it and read its height 16 cm low. The laser does not",
+    "see the wall. It cannot measure under 20 cm, so on the ground it says",
+    "nothing and the brain uses the ultrasonic one.",
+    "",
+    "below_lens as the ultrasonic one: PENDING the printed inner frame."
+   ],
+   "type": "laser ToF, TF-Luna class",
+   "below_lens": 0.1,
+   "cone_degrees": 2.0,
+   "min_range": 0.2,
+   "max_range": 8.0,
+   "noise": 0.02
+  },
+
+  "lidar": {
+    "_comment": [
+      "A spinning 2D lidar on top of the gimbal: one flat ring of distances",
+      "all the way round, level, turning with the sensor head. True metres",
+      "in every direction, behind the drone too -- for the scale Depth",
+      "Anything lacks, the 2D walls, and localization (delta/sim.py Lidar).",
+      "",
+      "Modelled on the light LDROBOT LD19 / LD06 class: about 12 m, ten",
+      "scans a second, one beam a degree here (the real one takes ~450 a",
+      "turn). Noise: noise + noise_per_metre x range, one sigma. dropout:",
+      "the share of beams that bring nothing back -- dark or shiny surfaces.",
+      "",
+      "above_lens: on top of the gimbal, over the axle, so the axle does",
+      "not cut the ring. On the ground the ring is then 19 cm up.",
+      "",
+      "shadows_degrees: where the cage's bars cross the ring, bearings from",
+      "straight ahead, left positive; each blocks shadow_width_degrees. For",
+      "an axle cage the hoops round the axle are wheel rims: rolling turns",
+      "them in their own plane, so their shadows stay put. These are rims",
+      "6 and 12 cm either side of centre on a 15 cm sphere, the ring 4 cm",
+      "above centre: a rim s off centre crosses it at atan2(s, sqrt(R^2 -",
+      "s^2 - h^2)) and 180 minus that; a 3 mm bar at 14.5 cm is 1.2 degrees.",
+      "PENDING: from the real cage once it is designed."
+    ],
+    "type": "2D 360-degree lidar, LD19 / LD06 class",
+    "above_lens": 0.04,
+    "beams": 360,
+    "min_range": 0.05,
+    "max_range": 12.0,
+    "noise": 0.01,
+    "noise_per_metre": 0.005,
+    "dropout": 0.02,
+    "shadows_degrees": [24.5, 155.5, -24.5, -155.5, 56.1, 123.9, -56.1, -123.9],
+    "shadow_width_degrees": 1.2
   },
 
   "distortion": {

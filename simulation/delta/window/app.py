@@ -39,6 +39,8 @@ Keys:
     I / K / O        tilt the cameras up / down / level
     R                roam: drive to a random spot (to build the map quickly)
     G                autopilot: follow the brain's own route
+    E                explore: the brain goes to look where its map is not
+                     sure, until nothing reachable is left, then home
     click the map    plan a route there, on the drone's own map
     C                clear the route
     V                camera: behind the drone / free flight (WASD, IJKL, Z/X)
@@ -54,6 +56,8 @@ Keys:
 import argparse
 import collections
 import contextlib
+import faulthandler
+import json
 import math
 import os
 import signal
@@ -66,10 +70,6 @@ os.environ.setdefault("SDL_FRAMEBUFFER_ACCELERATION", "0")
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
-# Where this run's brain writes its log: run_drone.sh says, since each run
-# (--run NAME) has its own.
-BRAIN_LOG = os.environ.get("DELTA_BRAIN_LOG", "outputs/logs/brain.log")
-
 import cv2  # noqa: E402
 import habitat_sim  # noqa: E402
 import magnum as mn  # noqa: E402
@@ -77,19 +77,21 @@ import numpy as np  # noqa: E402
 import pygame  # noqa: E402
 
 from delta import frames  # noqa: E402
-from delta import house_objects  # noqa: E402
+from delta import rig as rig_module  # noqa: E402
 from delta.brain import config as brain_config  # noqa: E402
 from delta.drone import FAST, TILT_SPEED, TURN_SPEED, WALK_SPEED  # noqa: E402
+from delta.movers import Movers  # noqa: E402
 from delta.rig_process import RigProcess  # noqa: E402
-from delta.sim import ClimbRate, Imu, Odometer, Rangefinder, World, first_hit  # noqa: E402
+from delta.sim import ClimbRate, Gyro, Imu, Lidar, Odometer, OpticalFlow, Rangefinder, World, first_hit  # noqa: E402
 from delta.window.background import Background  # noqa: E402
 from delta.window.colours import (  # noqa: E402
-    DOOR_COLOUR, DRONE_BELIEVED, DRONE_TRUE, FREE_COLOUR, KIND_COLOURS, OCCUPIED_COLOUR,
+    DOOR_COLOUR, DRONE_BELIEVED, DRONE_TRUE, FREE_COLOUR, GONE_COLOUR, KIND_COLOURS, NEW_COLOUR, OCCUPIED_COLOUR,
     PLACE_COLOUR, ROLL_UNDER_COLOUR, ROOM_COLOURS, ROUTE_COLOUR, TARGET_COLOUR, THING_COLOUR,
 )
 from delta.window.examiner import Alignment, Examiner  # noqa: E402
 from delta.window.link import BrainLink  # noqa: E402
 from delta.window.monitor import Monitor  # noqa: E402
+from delta.window.recorder import Recorder  # noqa: E402
 from delta.window.script import Script  # noqa: E402
 from delta.window.view3d import OrbitView, Painter  # noqa: E402
 
@@ -170,9 +172,15 @@ CHASE_PITCH = -22.0                 # the free camera's starting tilt
 FPS_CAP = 60
 BACKGROUND = (14, 16, 20)
 
+# A loop that has not come round for this long is a freeze: the window says
+# so, and what every thread was doing goes to outputs/logs/window-stalls.log.
+# A freeze used to leave nothing behind but a window that would not close.
+STALL_SECONDS = 5.0
+
 # The replica panel takes the ceiling off so the rooms can be seen into, like
-# a dollhouse: every cube within CEILING_MARGIN of the ceiling the BRAIN found
-# over it (or above) is not drawn -- the brain keeps them all. [ and ] step
+# a dollhouse: every cube the BRAIN says is ceiling, and every cube within
+# CEILING_MARGIN of the ceiling height it found over it (or above), is not
+# drawn -- the brain keeps them all. [ and ] step
 # through, from low to high: a flat cut at any height, the ceiling off (the
 # start), and everything drawn.
 CEILING_MARGIN = 0.15
@@ -182,26 +190,20 @@ REPLICA_CUT_TOP = 3.0
 
 def parse_arguments():
     parser = argparse.ArgumentParser(description="Drive the drone and watch it map.")
-    parser.add_argument("--pose", choices=["rtabmap", "oracle"], default="rtabmap",
-                        help="where the brain's pose comes from (oracle: Habitat's truth)")
-    parser.add_argument("--depth", choices=["da3", "oracle"], default="da3",
-                        help="where the brain's depth comes from (oracle: Habitat's truth)")
+    parser.add_argument("--pose", choices=["rtabmap", "lidar", "oracle"], default="rtabmap",
+                        help="where the brain's pose comes from (lidar: the 2D lidar's SLAM; oracle: Habitat's truth)")
+    parser.add_argument("--depth", choices=["da3", "sgbm", "oracle"], default="da3",
+                        help="where the brain's depth comes from (sgbm: classic stereo on the CPU; oracle: Habitat's truth)")
     parser.add_argument("--fresh", action="store_true", help="the brain forgets everything first")
-    parser.add_argument("--objects", choices=["oracle", "none"], default="none",
-                        help="what spots objects for the brain (oracle: HSSD's own labels, "
-                             "for what the camera really sees; none: no object memory)")
-    parser.add_argument("--explore", action="store_true",
-                        help="the drone drives itself round the house until it has seen all it "
-                             "can reach, then stops (the brain's explore.py)")
-    parser.add_argument("--rearrange", type=str, default=None, metavar="SEED",
-                        help="move some furniture before starting (a number, or 'random'), "
-                             "so the run has changes to find")
     parser.add_argument("--no-odometer", action="store_true",
                         help="take the cage's axle encoder out, to measure what it adds")
     parser.add_argument("--altitude", choices=["rangefinder", "oracle"], default="rangefinder",
                         help="where the brain's height comes from (oracle: Habitat's truth)")
     parser.add_argument("--trace", type=str, default=None,
                         help="write pose error and RTAB-Map health 4 times a second to this file (JSON lines)")
+    parser.add_argument("--record", type=str, default=None,
+                        help="save every third frame's stereo pair and lidar ring to this folder, and where the "
+                             "drone really was (for building maps from the run afterwards)")
     parser.add_argument("--no-tilt", action="store_true",
                         help="the brain ignores the IMU's pitch and roll (to see what that does)")
     parser.add_argument("--no-brain", action="store_true", help="just the sim, nothing to talk to")
@@ -212,6 +214,8 @@ def parse_arguments():
     parser.add_argument("--roam", action="store_true",
                         help="start roaming straight away, to build a map without a driver")
     parser.add_argument("--port", type=int, default=None)
+    parser.add_argument("--no-lidar", action="store_true",
+                        help="take the 2D lidar out (the brain then has no lidar scans)")
     parser.add_argument("--no-camera-process", action="store_true",
                         help="draw the cameras' pictures in the window instead of a process of their own")
     parser.add_argument("--replica", choices=["live", "later"], default=None,
@@ -315,34 +319,14 @@ class DroneApp(Examiner):
 
         if not args.no_camera_process:
             try:
-                self.cameras = RigProcess("process", true_depth=(args.depth == "oracle"))
+                lidar_spec = None if args.no_lidar else (rig_module.load().lidar or None)
+                self.cameras = RigProcess("process", true_depth=(args.depth == "oracle"), lidar=lidar_spec)
             except Exception as error:
                 print(f"Drawing the cameras in the window: the camera process did not start ({error!r})")
 
-        # Furniture moved before the run, if asked (house_objects.py): the
-        # same seed moves the same pieces to the same places every time.
-        if args.rearrange == "random":
-            args.rearrange = str(int(time.time()) % 100000)
-
         print("Opening the house...")
         self.world = World(stage="process", true_depth=(args.depth == "oracle"),
-                           viewer_size=(int(PANEL / UI), int(TOP / UI)),
-                           rearrange=None if args.rearrange is None else int(args.rearrange))
-
-        if self.cameras is not None:
-            self.cameras.rearrange(self.world.rearranged)
-
-        # The oracle detector: the labelled furniture, for what the camera
-        # can really see each frame (house_objects.HouseObjects.sightings).
-        self.house = None
-        self._sighted = collections.Counter()
-
-        if args.objects == "oracle":
-            self.house = house_objects.HouseObjects(
-                self.world.simulator, self.world.categories,
-                ignore_ids={int(self.world.drone.object.object_id)},
-            )
-            print(f"Objects: {len(self.house.things)} labelled pieces of furniture in the house")
+                           viewer_size=(int(PANEL / UI), int(TOP / UI)))
         self.drone_config = self.world.config["drone"]
         self.rig = self.world.rig
         self.imu = Imu(seed=7)
@@ -352,9 +336,33 @@ class DroneApp(Examiner):
         self._rolled_from = None
         self.rangefinder = Rangefinder(self.rig.rangefinder or {}, self.world.simulator, seed=10)
         self.climb_rate = ClimbRate(seed=11)
+        # The narrow laser rangefinder beside the ultrasonic one.
+        self.laser = Rangefinder(self.rig.laser_rangefinder, self.world.simulator, seed=15) \
+            if self.rig.laser_rangefinder else None
+        # The flight controller's gyro and the optical flow sensor; the 2D
+        # lidar on top of the gimbal, cast here only when the camera process
+        # is not doing it.
+        self.gyro = Gyro(seed=12)
+        self.flow = OpticalFlow(self.world.simulator, (self.rig.rangefinder or {}).get("below_lens", 0.10), seed=13)
+        self._flow_from = None
+        self.lidar = None if args.no_lidar or not self.rig.lidar else Lidar(self.rig.lidar, self.world.simulator, seed=14)
+        self._lidar_scan = None
         self.frame_rate = float(self.settings.cameras.frame_rate)
 
         self.floor_height = float(self.world.drone.floor_position.y)
+        # People walking past, boxes put down and taken away (tests only:
+        # scripts' "person", "box" and "remove" steps).
+        self.movers = Movers(self.world.simulator, self.floor_height)
+        # The House lab's editor, live (delta/furniture.py): only when the lab
+        # opened this window (web/serve.py sets DELTA_LAB_LIVE).
+        self.lab_live = os.environ.get("DELTA_LAB_LIVE")
+        self.furniture = None
+        self._lab_seen = None
+        self._lab_next = 0.0
+        self._lab_said = None
+        self._furniture_out = None
+        self._lab_rebuild_at = None
+        self.recorder = Recorder(args.record, self.rig, self.lidar) if args.record else None
         self._make_truth_layer()
 
         width, height = self.rig.resolution("process")
@@ -373,8 +381,6 @@ class DroneApp(Examiner):
                     "depth": args.depth,
                     "altitude": args.altitude,
                     "fresh": args.fresh,
-                    "objects": args.objects,
-                    "explore": args.explore,
                     "use_tilt": not args.no_tilt,
                     "map_localize": getattr(args, "map_localize", False),
                     **({} if args.replica is None else {"replica_live": args.replica == "live"}),
@@ -408,7 +414,9 @@ class DroneApp(Examiner):
         self.show_truth = True
         self.show_rooms = True
         self.orbit = OrbitView()
-        self.painter = Painter()           # draws the replica on its own thread
+        (PROJECT_ROOT / "outputs" / "logs").mkdir(parents=True, exist_ok=True)
+        # Draws the replica in a process of its own (see view3d.Painter).
+        self.painter = Painter(stall_log=PROJECT_ROOT / "outputs" / "logs" / "painter-stalls.log")
         self.watch = Stopwatch()
         self.monitor = Monitor()       # memory, CPU, GPU, every 2 s
         self.replica_cut = "ceiling"   # a height, "ceiling", or None: all
@@ -418,6 +426,9 @@ class DroneApp(Examiner):
         self._dragging = None
         self.free_camera = False
         self.autopilot = False
+        self.exploring = False
+        self._turning = 0.0             # which way the autopilot is turning (_one_way)
+        self._route_key, self._route_next = None, 1   # the route followed, and its next corner
         self.roam = None
         self.camera_yaw = 0.0
         self.camera_pitch = CHASE_PITCH
@@ -426,18 +437,6 @@ class DroneApp(Examiner):
 
         if getattr(args, "roam", False):
             self.start_roam()
-
-        # Driving itself: the brain picks where to go and the autopilot
-        # follows; turning round on the spot is done here when it asks.
-        self.exploring = bool(getattr(args, "explore", False))
-        self._looked = 0                # the last look-around finished
-        self._turned = 0.0              # how far round the current one is
-        self._done_at = None
-        self._walk_tried = False        # the autopilot tried to go forward this frame
-        self._pushing = 0.0             # seconds spent pushing without moving
-        self._backing = 0.0             # metres still to back off after a bump
-        if self.exploring:
-            self.autopilot = True
         self.next_screenshot = args.screenshots or math.inf
         self.running = True
 
@@ -545,12 +544,34 @@ class DroneApp(Examiner):
 
         timer = self.timer = pygame.time.Clock()
 
+        # The freeze recorder: faulthandler's own thread, which needs nothing
+        # from Python, writes every thread's stack if the loop has not re-armed
+        # it for STALL_SECONDS -- even when a thread is sitting on Python's
+        # lock. Re-armed once a second, not every loop (arming starts a
+        # thread), so it is given a second more.
+        stall_log = open(PROJECT_ROOT / "outputs" / "logs" / "window-stalls.log", "a")
+        armed_at = 0.0
+
         while self.running:
+            if time.monotonic() - armed_at >= 1.0:
+                faulthandler.dump_traceback_later(STALL_SECONDS + 1.0, file=stall_log)
+                armed_at = time.monotonic()
+
             # At most a tenth of a second per step: when the sim stalls (the GPU
             # busy with depth), time slows rather than the wearer teleporting a
             # metre between two camera frames -- which no real camera sees.
             with self.watch.part("waiting"):
-                dt = min(timer.tick(FPS_CAP) / 1000.0, 0.1)
+                gap = timer.tick(FPS_CAP) / 1000.0
+                dt = min(gap, 0.1)
+
+            if gap >= STALL_SECONDS:
+                stall_log.write(f"--- {time.strftime('%Y-%m-%d %H:%M:%S')} the window's loop stopped "
+                                f"for {gap:.1f} s (if over {STALL_SECONDS + 1.0:.0f} s, every thread's stack "
+                                "while it was stopped is above)\n\n")
+                stall_log.flush()
+                self.note(f"The window stopped for {gap:.0f} s; what it was doing is in "
+                          "outputs/logs/window-stalls.log.")
+
             self.clock += dt
             self.watch.tick()
 
@@ -568,6 +589,7 @@ class DroneApp(Examiner):
 
             with self.watch.part("brain in"):
                 self._drain_brain()
+                self._write_live()
             self._draw()
 
             if self.args.profile and time.monotonic() - self.watch.started >= 10.0:
@@ -577,10 +599,8 @@ class DroneApp(Examiner):
                 self.screenshot()
                 self.next_screenshot = self.clock + self.args.screenshots
 
-        try:
-            self._object_report()
-        except Exception as error:      # a report must never stop the brain saving
-            print(f"(no object report: {error!r})")
+        faulthandler.cancel_dump_traceback_later()
+        stall_log.close()
 
         if self.brain is not None:
             self.brain.close()
@@ -588,6 +608,10 @@ class DroneApp(Examiner):
         if self.cameras is not None:
             self.cameras.close()
 
+        if self.recorder is not None:
+            self.recorder.close()
+
+        self.painter.close()
         self.world.close()
         pygame.quit()
 
@@ -651,6 +675,11 @@ class DroneApp(Examiner):
         elif key == pygame.K_g:
             self.autopilot = not self.autopilot
             self.note(f"Autopilot {'on' if self.autopilot else 'off'}.")
+        elif key == pygame.K_e:
+            self.exploring = not self.exploring
+            self.autopilot = self.exploring
+            self.command("explore" if self.exploring else "stop",
+                         "Explore: go and look where the map is not sure." if self.exploring else "Stop exploring.")
         elif key == pygame.K_r:
             self.start_roam()
         elif key == pygame.K_v:
@@ -736,6 +765,94 @@ class DroneApp(Examiner):
     def note(self, text):
         self.transcript.append(("system", text))
 
+    def _follow_lab(self):
+        """Put the furniture where the House lab's editor has it now: read
+        its file (a few times a second, only when it changed), move this
+        house's pieces, and hand the list to the camera process for its copy."""
+        if not self.lab_live:
+            return
+        # The ground the drone may roll on, made again once the editor has
+        # been still a moment (not on every step of a drag: ~1 s each).
+        if self._lab_rebuild_at is not None and self.clock >= self._lab_rebuild_at:
+            self._lab_rebuild_at = None
+            self._rebuild_floor()
+        if self.clock < self._lab_next:
+            return
+        self._lab_next = self.clock + 0.1
+
+        try:
+            stamp = os.stat(self.lab_live).st_mtime_ns
+        except OSError:
+            return
+        if stamp == self._lab_seen:
+            return
+        self._lab_seen = stamp
+
+        try:
+            edit = json.loads(Path(self.lab_live).read_text())
+        except (OSError, ValueError):
+            return
+
+        # Only the house and version this window loaded: the editor may be
+        # looking at another one meanwhile.
+        if edit.get("scene") != self.world.scene_id or edit.get("base", "") != os.environ.get("HSSD_VERSION", ""):
+            return
+
+        if self.furniture is None:
+            from delta.furniture import Furniture, floor_of
+            from delta.sim import resolve_dataset_paths
+
+            _, _, scene_file, _ = resolve_dataset_paths(self.world.config)
+            self._lab_floor = floor_of(self.world.scene_id, self.floor_height)
+            self.furniture = Furniture(self.world.simulator, scene_file, self._lab_floor)
+
+        self.furniture.apply(edit["objects"])
+        self._furniture_out = (self._lab_floor, edit["objects"])
+        self._lab_rebuild_at = self.clock + 0.8
+
+        c = edit.get("changes") or {}
+        said = (c.get("removed", 0), c.get("moved", 0), c.get("added", 0))
+        if said != self._lab_said:
+            self._lab_said = said
+            self.note(f"House lab: {said[0]} taken out, {said[1]} moved or turned, {said[2]} put in")
+
+    def _rebuild_floor(self):
+        """The navmesh with the furniture where the editor put it: the drone
+        rolls where the kitchen island was, and stops at where it is now. The
+        true layout on the map panel is drawn again from it."""
+        from habitat.utils.visualizations import maps
+
+        from delta.drone import find_spot_near
+        from delta.sim import navmesh_settings_for
+        from delta.window.colours import TRUTH_EDGE, TRUTH_FLOOR
+
+        started = time.perf_counter()
+        if not self.furniture.floor_map(navmesh_settings_for(self.world.config["drone"])):
+            self.note("House lab: Habitat could not make the floor map again")
+            return
+
+        self.world.__dict__.pop("_floor_island", None)       # its islands are new
+        drone = self.world.drone
+        if not drone.flying and not self.world.pathfinder.is_navigable(drone.floor_position):
+            # A piece was put down where the drone stood: out from under it.
+            drone.place_at(find_spot_near(self.world.pathfinder, drone.floor_position))
+
+        topdown = maps.get_topdown_map(self.world.pathfinder, self.floor_height, map_resolution=1024,
+                                       draw_border=True)
+        layer = np.zeros(topdown.shape + (3,), np.uint8)
+        layer[topdown == maps.MAP_VALID_POINT] = TRUTH_FLOOR
+        layer[topdown == maps.MAP_BORDER_INDICATOR] = TRUTH_EDGE
+        self.truth_layer = layer
+        lower, upper = self.world.pathfinder.get_bounds()
+        self._truth_bounds = (lower, upper, topdown.shape[1], topdown.shape[0])
+        self._truth_warped = (None, None)
+        self.note(f"House lab: floor map made again ({time.perf_counter() - started:.1f} s)")
+
+    def _take_furniture(self):
+        """The editor's latest list for the camera process, once."""
+        out, self._furniture_out = self._furniture_out, None
+        return out
+
     # -----------------------------------------------------------------
     # Moving the wearer
     # -----------------------------------------------------------------
@@ -761,8 +878,15 @@ class DroneApp(Examiner):
             self.world.descend(dt)
 
         self.world.settle(dt)
+        self.movers.step(dt)
+        self._follow_lab()
 
-        walk = (keys[pygame.K_UP] - keys[pygame.K_DOWN]) * WALK_SPEED * fast * dt
+        # DELTA Home's Pause: the drone holds where it is (hovering, or on
+        # the floor) until Resume; the route it was on is kept.
+        if self.script is not None and self.script.paused:
+            return
+
+        walk =(keys[pygame.K_UP] - keys[pygame.K_DOWN]) * WALK_SPEED * fast * dt
         turn = (keys[pygame.K_LEFT] - keys[pygame.K_RIGHT]) * TURN_SPEED * fast * dt
 
         if self.script is not None:
@@ -774,83 +898,14 @@ class DroneApp(Examiner):
 
         if self.roam is not None:
             self._follow_points(self.roam, dt)
-        elif self.exploring and self._explore_step(dt):
-            pass
         elif self.autopilot:
             self._follow_brain_route(dt)
-            if self.exploring:
-                self._check_bump(dt)
 
         if turn:
             self.world.turn(turn)
 
         if walk:
             self.world.walk(walk)
-
-    def _explore_step(self, dt):
-        """Exploring: turn round when the brain asks, stop when it is done.
-
-        Returns True if this frame's moving was done here (the turn), False
-        to let the autopilot follow the brain's route as usual.
-        """
-        state = self.brain.state if self.brain else None
-        explore = (state or {}).get("explore")
-        if not explore:
-            return False
-
-        if explore["phase"] == "done":
-            if self._done_at is None:
-                self._done_at = time.monotonic()
-                self.note(f"{explore['message']} Saving and stopping.")
-            elif time.monotonic() - self._done_at > 3.0:
-                self.running = False         # the brain saves the map as it stops
-            return True
-
-        # Backing off after a bump, before anything else
-        if self._backing > 0.0:
-            step = min(self._backing, 0.5 * WALK_SPEED * dt)
-            self.world.walk(-step)
-            self._backing -= step
-            return True
-
-        if explore["phase"] == "look" and explore["look"] != self._looked:
-            step = TURN_SPEED * dt
-            self.world.turn(step)
-            self._turned += step
-            if self._turned >= 2.0 * math.pi:
-                self._looked = explore["look"]
-                self._turned = 0.0
-                self.command("looked", "Looked around.", look=self._looked)
-            return True
-
-        return False
-
-    def _check_bump(self, dt):
-        """Exploring: pushing into something and not moving is a bump.
-
-        The drone's own bumper, in effect: it tried to drive forward and the
-        wheels went nowhere (World.walk's `blocked`, from how far it really
-        got -- what odometry or a bump switch tells a real robot). After
-        0.4 s of it, the brain is told where (just ahead, on its own map) so
-        it marks the spot blocked and picks another goal, and the drone backs
-        off 35 cm so it can turn without scraping the wall.
-        """
-        if not (self._walk_tried and self.world.blocked):
-            self._pushing = 0.0
-            return
-
-        self._pushing += dt
-        if self._pushing < 0.4:
-            return
-
-        self._pushing = 0.0
-        self._backing = 0.35
-        state = self.brain.state if self.brain else None
-        believed = self._believed_now(state["pose"]) if state and "pose" in state else None
-        if believed is not None:
-            (x, y), yaw = believed
-            ahead = [x + 0.3 * math.cos(yaw), y + 0.3 * math.sin(yaw)]
-            self.command("bumped", "Bumped into something; backing off.", xy=ahead)
 
     def _follow_points(self, points, dt):
         """Turn toward the next point, then walk to it, like a person would."""
@@ -885,10 +940,24 @@ class DroneApp(Examiner):
         motion since that frame is added on, as a person's sense of their own
         turning and stepping would.
         """
-        self._walk_tried = False
         state = self.brain.state if self.brain else None
 
         if not state or "route" not in state or "pose" not in state:
+            return
+
+        # The route says look (exploring): turn on the spot -- to face what it
+        # names, by where the brain thinks the drone faces, or round -- until
+        # the brain sends the next one.
+        if state["route"].get("look"):
+            face = state["route"].get("face")
+            believed = self._believed_now(state["pose"]) if face is not None else None
+
+            if believed is None:
+                self.world.turn(TURN_SPEED * dt)
+            else:
+                (x, y), yaw = believed
+                off = self._one_way(frames.wrap(math.atan2(face[1] - y, face[0] - x) - yaw))
+                self.world.turn(max(-TURN_SPEED * dt, min(TURN_SPEED * dt, off)))
             return
 
         believed = self._believed_now(state["pose"])
@@ -897,16 +966,26 @@ class DroneApp(Examiner):
             return
 
         body, yaw = believed
-        target = next(
-            (np.array(p) for p in state["route"]["points"][1:]
-             if math.dist(p, body) > 0.3),
-            None,
-        )
 
-        if target is None:
+        # The next corner, never one already reached. It used to be "the
+        # first corner over 0.3 m away": past a corner and turned for the
+        # next, a few cm of drift put the one behind back over 0.3 m, and the
+        # drone turned back to it -- to and fro between two corners.
+        points = state["route"]["points"]
+        key = tuple(tuple(p) for p in points)
+
+        if key != self._route_key:
+            self._route_key, self._route_next = key, 1
+
+        while self._route_next < len(points) and math.dist(points[self._route_next], body) <= 0.3:
+            self._route_next += 1
+
+        if self._route_next >= len(points):
             return
 
-        relative = frames.wrap(math.atan2(target[1] - body[1], target[0] - body[0]) - yaw)
+        target = np.array(points[self._route_next])
+
+        relative = self._one_way(frames.wrap(math.atan2(target[1] - body[1], target[0] - body[0]) - yaw))
         step = TURN_SPEED * dt
 
         if abs(relative) > math.radians(10.0):
@@ -914,7 +993,17 @@ class DroneApp(Examiner):
         else:
             self.world.turn(0.3 * relative)
             self.world.walk(WALK_SPEED * dt)
-            self._walk_tried = True
+
+    def _one_way(self, relative):
+        """A turn to something nearly behind keeps the way it started. The
+        angle to it flips between +179 and -179 degrees as each new pose from
+        the brain comes in; turning by it, the drone went left one frame and
+        right the next, and stood there exploring nothing for 45 s."""
+        if abs(relative) > math.radians(150.0) and self._turning:
+            relative = math.copysign(abs(relative), self._turning)
+
+        self._turning = math.copysign(1.0, relative) if abs(relative) > math.radians(10.0) else 0.0
+        return relative
 
     def _believed_now(self, pose):
         """The brain's belief about the wearer, carried forward to now.
@@ -992,6 +1081,27 @@ class DroneApp(Examiner):
 
         self.note("Could not find somewhere to roam to.")
 
+    def drive_to(self, x, z):
+        """Drive along Habitat's navmesh to (x, z) -- a planned route's next
+        stop, for scripts that give the route (as roaming does, a stand-in
+        for the pilot; the brain never sees it). False if there is no path."""
+        pathfinder = self.world.pathfinder
+        here = self.world.drone.floor_position
+        request = habitat_sim.ShortestPath()
+        request.requested_start = here
+        request.requested_end = pathfinder.snap_point(mn.Vector3(x, here.y, z))
+
+        if not pathfinder.find_path(request):
+            return False
+
+        points = [mn.Vector3(point) for point in request.points]
+
+        if points and (points[0] - here).length() < 0.2:
+            points = points[1:]
+
+        self.roam = points or None
+        return True
+
     def _fly(self, keys, dt, fast):
         speed = 2.0 * fast * dt
         look = 90.0 * dt
@@ -1046,7 +1156,8 @@ class DroneApp(Examiner):
         if cameras is not None and cameras.ready:
             if due and cameras.busy is None:
                 self._send_frame(draw=False)
-                cameras.request(self.frame_id - 1, *self.world.rig_pose())
+                cameras.request(self.frame_id - 1, *self.world.rig_pose(), lidar=getattr(self, "_lidar_pose", None),
+                                movers=self.movers.poses(), furniture=self._take_furniture())
                 self.next_frame = self.clock + 1.0 / self.frame_rate
             return
 
@@ -1068,6 +1179,10 @@ class DroneApp(Examiner):
         with self.watch.part("cameras: truth notes"):
             self._note_truth(seen)
 
+            if self.recorder is not None:
+                self.recorder.truth(self.frame_id, self.clock, seen, self.world.heading, self.world.drone.pitch,
+                                    self._true_altitude(), self.world.flying, self.floor_height)
+
         if self.brain is not None and self.brain.connected:
             fields = {
                 "id": self.frame_id,
@@ -1075,7 +1190,31 @@ class DroneApp(Examiner):
                 # The IMU rides the gimbal, so it turns with the sensor
                 # head -- which, for a sphere, is the only heading there is.
                 "imu_yaw": self.imu.read(self.world.heading, self.clock),
+                # The flight controller's gyro, summed into a heading: much
+                # steadier than the baseboard IMU's.
+                "gyro_yaw": self.gyro.read(self.world.heading, self.clock),
+                # The flight controller knows when it is resting on something
+                # (its land detector): not a position, a state of its own.
+                "landed": not self.world.flying,
             }
+
+            # The optical flow sensor: the drone's speed over the ground,
+            # forward and left, from how far it moved since the last frame.
+            # Only flying; None when it has nothing to say.
+            here = self.world.drone.object.translation
+
+            if self._flow_from is not None and self.clock > self._flow_from[1]:
+                dt = self.clock - self._flow_from[1]
+                moved = (here - self._flow_from[0]) / dt
+                forward = self.world.forward
+                left = mn.math.cross(mn.Vector3(0.0, 1.0, 0.0), forward)
+                reading = self.flow.read(self.world.drone, float(mn.math.dot(moved, forward)),
+                                         float(mn.math.dot(moved, left)), self.world.flying)
+
+                if reading is not None:
+                    fields["flow"] = reading
+
+            self._flow_from = (mn.Vector3(here), self.clock)
 
             # The down-facing rangefinder: how far below it the nearest
             # surface is. The brain works out its own height from this
@@ -1084,6 +1223,12 @@ class DroneApp(Examiner):
 
             if reading is not None:
                 fields["range_down"] = reading
+
+            # The narrow laser one: nothing under 20 cm, so nothing rolling.
+            reading = self.laser.read(self.world.drone) if self.laser is not None else None
+
+            if reading is not None:
+                fields["range_laser"] = reading
 
             # The flight controller's vertical speed (accelerometer and
             # barometer): what lets the brain tell its own climbing from the
@@ -1128,6 +1273,15 @@ class DroneApp(Examiner):
             # The pictures to send, once drawn: name in the message -> picture.
             pictures = {"left": "left", "right": "right"}
 
+            # The lidar's ring, from the same moment: cast by the camera
+            # process with its pictures, or here when the window draws them.
+            self._lidar_pose = None if self.lidar is None else (
+                [float(v) for v in self.world.drone.object.translation], float(self.world.heading))
+            self._lidar_scan = None
+
+            if self._lidar_pose is not None and draw:
+                self._lidar_scan = self.lidar.scan(*self._lidar_pose, self.world.drone.object.object_id)
+
             # Oracle fields only when the experiment asked for them.
             if self.args.pose == "oracle":
                 fields["true_position"] = seen["true_position"]
@@ -1136,89 +1290,12 @@ class DroneApp(Examiner):
             if self.args.depth == "oracle":
                 pictures["true_depth"] = "true_depth"
 
-            # What a perfect detector would report, twice a second (a real
-            # one runs slower than the cameras): only the objects in view.
-            if self.args.objects == "oracle" and self.house is not None and self._sighting_due():
-                with self.watch.part("cameras: objects"):
-                    fields["true_sightings"] = self._sightings(seen)
+            if self.recorder is not None and self.recorder.wanted(self.frame_id):
+                self.recorder.sensors(self.frame_id, fields)
 
             self._pending = (fields, pictures)
 
         self.frame_id += 1
-
-    def _sighting_due(self):
-        every = max(1, int(round(self.frame_rate / 2.0)))
-        return self.frame_id % every == 0
-
-    def _sightings(self, seen):
-        """The oracle detector's report for this frame (house_objects.py)."""
-        camera = self.rig.camera(self.rig.stereo_pair[0])
-        width, height = self.rig.resolution("process")
-        found = self.house.sightings(
-            seen["true_position"], seen["true_rotation"],
-            float(camera.hfov), height / float(width), float(self.settings.objects.max_range),
-        )
-        self._note_sighted(seen, found)
-        return found
-
-    def _note_sighted(self, seen, found):
-        """Counts, per object, how often the oracle reported it: for the score at the end."""
-        if not found:
-            return
-        lens = np.asarray(seen["true_position"], dtype=float)
-        rotation = frames.quaternion_matrix(*seen["true_rotation"])
-        for sighting in found:
-            optical = np.asarray(sighting["xyz"], dtype=float)
-            point = lens + rotation @ (frames.C_FROM_HABITAT_CAMERA @ optical)
-            best = min(self.house.things, key=lambda t: float(np.linalg.norm(t.centre - point))
-                       if t.label == sighting["label"] else 1e9)
-            self._sighted[best.object_id] += 1
-
-    def _object_report(self):
-        """At the end: what was moved (in the brain's map coordinates, as the
-        website shows them) and how well the brain's objects match the truth."""
-        if self.world.rearranged:
-            print("Furniture moved for this run (house coordinates):")
-            print(house_objects.describe(self.world.rearranged))
-
-        if self.house is None or self.brain is None or not self.alignment.ready:
-            return
-
-        c, s = math.cos(-self.alignment.yaw), math.sin(-self.alignment.yaw)
-
-        def in_brain_map(habitat):
-            x, y, _ = frames.world_point(habitat)
-            dx, dy = x - self.alignment.offset[0], y - self.alignment.offset[1]
-            return c * dx - s * dy, s * dx + c * dy
-
-        if self.world.rearranged:
-            print("The same changes in this run's map coordinates (compare with the website's Changes):")
-            for op in self.world.rearranged:
-                where = op.get("to", op.get("from"))
-                x, y = in_brain_map(where)
-                print(f"  {op['op']:<7} {op['label']:<18} ({x:6.2f}, {y:6.2f})")
-
-        state = self.brain.state or {}
-        found = [t for t in state.get("things", []) if t.get("confirmed")]
-        truth = [t for t in self.house.things if self._sighted[t.object_id] >= 3]
-        if not truth:
-            return
-
-        matched_truth, matched_found = set(), set()
-        for i, thing in enumerate(found):
-            label = thing["id"].rsplit(" ", 1)[0]
-            x, y = self.alignment.point(thing["xy"])
-            for t in truth:
-                tx, ty, _ = frames.world_point(t.centre)
-                if t.label == label and t.object_id not in matched_truth and math.hypot(tx - x, ty - y) <= 0.5:
-                    matched_truth.add(t.object_id)
-                    matched_found.add(i)
-                    break
-
-        recall = len(matched_truth) / len(truth)
-        precision = len(matched_found) / len(found) if found else 0.0
-        print(f"Objects: the brain trusts {len(found)}; {len(truth)} were in clear view at least 3 times.")
-        print(f"  found {recall:.0%} of them within 0.5 m (recall); {precision:.0%} of what it trusts is real (precision)")
 
     def _continue_frame(self, rest=False):
         """Draw the next picture of the frame (all the rest if `rest`); send
@@ -1239,8 +1316,18 @@ class DroneApp(Examiner):
         if self._pending is not None and self.brain is not None and self.brain.connected:
             fields, pictures = self._pending
 
+            arrays = {name: seen[source] for name, source in pictures.items()}
+            ranges = seen.get("lidar", self._lidar_scan)
+
+            if ranges is not None:
+                arrays["lidar"] = np.asarray(ranges, np.float32)
+
             with self.watch.part("cameras: send"):
-                self.brain.send("frame", fields, {name: seen[source] for name, source in pictures.items()})
+                self.brain.send("frame", fields, arrays)
+
+            if self.recorder is not None:
+                self.recorder.inputs(fields["id"], fields, arrays.get("lidar"))
+                self.recorder.pictures(fields["id"], arrays["left"], arrays["right"], arrays.get("lidar"))
 
         self._pending = None
 
@@ -1282,6 +1369,10 @@ class DroneApp(Examiner):
             kind, text = self.brain.said.get()
             self.transcript.append((kind, text))
 
+            # Exploring ends at home (or stuck on the way there).
+            if self.exploring and ("Back home." in text or "from home." in text):
+                self.exploring = self.autopilot = False
+
             if self.script is not None:
                 self.script.heard(kind, text)
 
@@ -1301,6 +1392,95 @@ class DroneApp(Examiner):
             if self.args.trace and pose["frame"] != getattr(self, "_traced", None):
                 self._traced = pose["frame"]
                 self._trace(state, truth)
+
+    def _write_live(self):
+        """For DELTA Home's mission screen (env DELTA_LIVE, a folder):
+        - cam.jpg, the left lens as the drone sees it now, up to 10 a second
+          (only when a new picture came);
+        - live.json, 5 a second: where the brain believes the drone is, the
+          lidar ring, which camera picture is the newest;
+        - map.png, once a second: the brain's own map as it stands (floor,
+          what stands on it, the rest see-through).
+        All in the brain's own frame, the dock at the origin. Nothing of the
+        truth: no alignment, no true pose. Each file is written whole and
+        swapped in, so the server never reads half of one."""
+        folder = os.environ.get("DELTA_LIVE")
+
+        if not folder:
+            return
+
+        now = time.monotonic()
+        folder = Path(folder)
+
+        if now - getattr(self, "_live_cam_at", 0.0) >= 0.1 and self.last_glasses is not None \
+                and id(self.last_glasses) != getattr(self, "_live_cam_of", None):
+            self._live_cam_at = now
+            self._live_cam_of = id(self.last_glasses)
+            left = self.last_glasses["left"]
+            # The lens gives red-green-blue; the JPEG writer wants blue first.
+            left = left[..., 2::-1] if left.ndim == 3 and left.shape[2] >= 3 else left
+            ok, jpg = cv2.imencode(".jpg", np.ascontiguousarray(left), [cv2.IMWRITE_JPEG_QUALITY, 80])
+
+            if ok:
+                folder.mkdir(parents=True, exist_ok=True)
+                part = folder / "cam.part.jpg"
+                part.write_bytes(jpg.tobytes())
+                os.replace(part, folder / "cam.jpg")
+                self._live_cam_n = getattr(self, "_live_cam_n", 0) + 1
+
+        if now - getattr(self, "_live_at", 0.0) < 0.2:
+            return
+
+        self._live_at = now
+        state = self.brain.state if self.brain else None
+        arrays = self.brain.state_arrays if self.brain else {}
+        folder.mkdir(parents=True, exist_ok=True)
+        facts = {"t": round(time.time(), 2), "paused": bool(self.script and self.script.paused),
+                 "label": self.script.label if self.script else None,
+                 "flying": bool(self.world.drone.flying),
+                 "cam": getattr(self, "_live_cam_n", 0)}
+
+        if state and "pose" in state:
+            pose = state["pose"]
+            facts["pose"] = {"x": round(float(pose["x"]), 3), "y": round(float(pose["y"]), 3),
+                             "yaw": round(float(pose["yaw"]), 4)}
+
+        ranges = (self.last_glasses or {}).get("lidar", getattr(self, "_lidar_scan", None))
+        if ranges is not None:
+            facts["lidar"] = [round(float(r), 2) if np.isfinite(r) else 0 for r in ranges]
+
+        grid = arrays.get("grid") if state and "grid" in state else None
+
+        if grid is not None and now - getattr(self, "_live_map_at", 0.0) < 1.0:
+            # The map picture stays as it was written last; its facts too.
+            if getattr(self, "_live_map", None):
+                facts.update(self._live_map)
+            grid = None
+        elif grid is not None:
+            self._live_map_at = now
+            solid = arrays.get("solid")
+            solid = solid if solid is not None and solid.shape == grid.shape else grid
+            picture = np.zeros(grid.shape + (4,), np.uint8)              # BGRA
+            picture[(solid == 1) | (grid == 1)] = (78, 62, 50, 255)      # floor
+            picture[(solid == 2) | (grid == 2)] = (245, 238, 232, 255)   # what stands
+            # Row 0 at the top of the picture is the map's far (+y) edge.
+            ok, png = cv2.imencode(".png", np.ascontiguousarray(picture[::-1]))
+
+            if ok:
+                part = folder / "map.part.png"
+                part.write_bytes(png.tobytes())
+                os.replace(part, folder / "map.png")
+                # map_t: which map picture this is, so the page fetches it
+                # only when it is new (t changes 5 times a second).
+                self._live_map = {"map_t": facts["t"],
+                                  "grid": {"origin": [round(float(v), 3) for v in state["grid"]["origin"]],
+                                           "resolution": float(state["grid"]["resolution"]),
+                                           "size": [int(grid.shape[1]), int(grid.shape[0])]}}
+                facts.update(self._live_map)
+
+        part = folder / "live.part.json"
+        part.write_text(json.dumps(facts))
+        os.replace(part, folder / "live.json")
 
     # -----------------------------------------------------------------
     # Drawing
@@ -1373,6 +1553,20 @@ class DroneApp(Examiner):
 
         if stats:
             print(f"[profile] brain rates {stats.get('rates')} ms {stats.get('ms')}", flush=True)
+            resources = stats.get("resources") or {}
+            print(f"[profile] brain cpu {resources.get('threads')} (% of a core, by thread) "
+                  f"processes {resources.get('processes')}", flush=True)
+
+        # The replica's pictures are drawn on the painter's thread, outside the
+        # loop timed above, so a slow one never shows there -- only as a drag
+        # that the panel follows late.
+        timings = list(self.painter.timings)
+        self.painter.timings.clear()
+
+        if timings:
+            drawing, waited = np.median(np.array(timings), axis=0)
+            print(f"[profile] 3D panel {len(timings)} pictures, typical {drawing:.0f} ms drawing one, "
+                  f"{waited:.0f} ms from asked to ready, slowest {max(t[1] for t in timings):.0f} ms", flush=True)
 
     def _draw_replica(self):
         """The brain's 3D replica, in its own frame, orbiting the drone.
@@ -1420,6 +1614,9 @@ class DroneApp(Examiner):
 
         # (Before the first is done, a blank one.)
         picture = self.painter.latest() or (self.orbit, np.zeros((size[1], size[0], 3), np.uint8))
+
+        while self.painter.trouble:
+            self.note(self.painter.trouble.popleft())
 
         if self._replica_picture is None or self._replica_picture[0] is not picture[1]:
             surface = pygame.surfarray.make_surface(np.transpose(picture[1], (1, 0, 2)))
@@ -1472,19 +1669,31 @@ class DroneApp(Examiner):
 
         index, colour, info = replica
         centres = (index.astype(np.float32) + 0.5) * float(info["voxel"])
+        keep = self._replica_keep(centres, info, self.replica_cut)
 
-        if self.replica_cut == "ceiling":
-            limit = self._ceiling_over(centres[:, :2], info)
-
-            if limit is not None:
-                keep = centres[:, 2] < limit - CEILING_MARGIN
-                centres, colour = centres[keep], colour[keep]
-        elif self.replica_cut is not None:
-            keep = centres[:, 2] < self.replica_cut
+        if keep is not None:
             centres, colour = centres[keep], colour[keep]
 
         self._replica_shown = (key, centres, colour)
         return centres, colour
+
+    def _replica_keep(self, centres, info, cut):
+        """Which cubes the panel shows with this cut, or None for all."""
+        if cut == "ceiling":
+            # The cubes the brain says are ceiling (facing down, high up),
+            # and anything at or over the ceiling height it found.
+            keep = np.ones(len(centres), bool)
+            limit = self._ceiling_over(centres[:, :2], info)
+
+            if limit is not None:
+                keep &= centres[:, 2] < limit - CEILING_MARGIN
+
+            if info.get("ceiling_cube") is not None:
+                keep &= info["ceiling_cube"] == 0
+
+            return keep
+
+        return None if cut is None else centres[:, 2] < cut
 
     @staticmethod
     def _ceiling_over(xy, info):
@@ -1759,6 +1968,13 @@ class DroneApp(Examiner):
             colours[(solid == 2) & (grid == 1)] = ROLL_UNDER_COLOUR
             colours[grid == 2] = OCCUPIED_COLOUR
 
+            # What came and went: new things blue, things gone orange.
+            changes = arrays.get("changes")
+
+            if changes is not None and changes.shape == grid.shape:
+                colours[changes == 1] = NEW_COLOUR
+                colours[changes == 2] = GONE_COLOUR
+
             mask = cv2.warpAffine(((grid > 0) | (solid > 0)).astype(np.uint8), affine, size,
                                   flags=cv2.INTER_NEAREST)
             warped = cv2.warpAffine(colours, affine, size, flags=cv2.INTER_NEAREST)
@@ -1850,7 +2066,7 @@ class DroneApp(Examiner):
         if self.brain is None:
             self._text("Running without a brain (--no-brain)", (MAP_X + px(12), px(70)), self.font, (200, 120, 120))
         elif not self.brain.connected:
-            message = (f"The brain stopped ({self.brain.error}). Close this window and see {BRAIN_LOG}."
+            message = (f"The brain stopped ({self.brain.error}). Close this window and see outputs/logs/brain.log."
                        if self.brain.error else "Waiting for the brain to start...")
             self._text(message, (MAP_X + px(12), px(70)), self.font, (240, 120, 90))
         elif not self.brain.ready:
@@ -1859,7 +2075,7 @@ class DroneApp(Examiner):
             # Connected but quiet: the brain is stuck or one of its threads
             # died. Its position and map on screen are frozen, not live.
             self._text(f"The brain has not answered for {silent:.0f} s -- what you see is frozen. "
-                       f"See {BRAIN_LOG}.", (MAP_X + px(12), px(70)), self.font, (240, 120, 90))
+                       "See outputs/logs/brain.log.", (MAP_X + px(12), px(70)), self.font, (240, 120, 90))
 
     def _draw_feeds(self):
         """The left lens, and the depth the brain made of it.
@@ -1918,7 +2134,7 @@ class DroneApp(Examiner):
         pygame.draw.rect(self.screen, (26, 28, 34), box)
         self._text(
             "arrows drive   1/0 fly, land   I/K tilt   click map: plan   C: clear   "
-            "G: autopilot   R: roam   B: build 3D   Tab: save",
+            "G: autopilot   E: explore   R: roam   B: build 3D   Tab: save",
             (x + px(4), box.y + px(4)), self.small, (130, 135, 145),
         )
 
@@ -1932,9 +2148,9 @@ class DroneApp(Examiner):
             if self.brain is None:
                 text = "No brain (--no-brain): the house only, nothing is mapped."
             elif self.brain.error:
-                text = f"Brain not reachable: {self.brain.error}. See {BRAIN_LOG}."
+                text = f"Brain not reachable: {self.brain.error}. See outputs/logs/brain.log."
             elif not self.brain.connected:
-                text = f"Waiting for the brain to start... (if this lasts, see {BRAIN_LOG})"
+                text = "Waiting for the brain to start... (if this lasts, see outputs/logs/brain.log)"
             else:
                 text = "Brain connected, loading models..."
 

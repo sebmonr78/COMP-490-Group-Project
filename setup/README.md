@@ -140,8 +140,12 @@ missing or incompatible.
 After setup succeeds, run from the repository root:
 
 ```bash
-app/venv/bin/python -m uvicorn main:app --app-dir app --host 0.0.0.0 --port 8000
+bash start_server.sh
 ```
+
+That runs `app/venv/bin/python -m uvicorn main:app --app-dir app --host 0.0.0.0 --port 8000`
+on HTTPS, with a self-signed certificate it makes the first time (each browser
+warns once: Advanced -> Proceed). `--http` runs it without encryption, as before.
 
 You can also activate `app/venv` and use the existing Uvicorn command from
 `app/README.md`. The app reads the generated `.server/environment.json` to find

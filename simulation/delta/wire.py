@@ -12,6 +12,7 @@ No pickle. The ends run different Pythons and different numpy, pickle is not
 portable between those, and it should never be read off a socket anyway.
 """
 
+import collections
 import json
 import socket
 import struct
@@ -138,6 +139,79 @@ class Link:
             pass
 
         self.sock.close()
+
+
+class Outbox:
+    """Sending on a thread of its own, so whoever sends never waits for the
+    other end to read.
+
+    The brain once sat in send() for a quarter of an hour: the window had
+    frozen and stopped reading, 4 MB of the brain's news filled the socket,
+    and the brain's publishing thread -- which also does the autosave --
+    stopped with it. Through an outbox the sender hands its message over and
+    goes on. A kind in `newest_only` (the state, the replica: each says all
+    there is to say) replaces one of its kind still waiting, so a reader
+    that falls behind gets the newest, never a backlog; every other kind
+    queues, in order, ahead of those.
+    """
+
+    def __init__(self, link, newest_only=()):
+        self.link = link
+        self._newest_only = set(newest_only)
+        self._queue = collections.deque()
+        self._newest = {}              # kind -> its newest message not sent yet
+        self._sending = False
+        self._wake = threading.Condition()
+        threading.Thread(target=self._run, daemon=True, name="outbox").start()
+
+    def flush(self, timeout):
+        """Wait, up to `timeout` seconds, until everything handed over is
+        sent. True if it was."""
+        deadline = time.monotonic() + timeout
+
+        with self._wake:
+            while (self._queue or self._newest or self._sending) and self.link.open:
+                left = deadline - time.monotonic()
+
+                if left <= 0:
+                    return False
+
+                self._wake.wait(left)
+
+        return True
+
+    def send(self, kind, fields=None, arrays=None):
+        """Hand a message over. Raises Closed once the link has."""
+        if not self.link.open:
+            raise Closed("connection closed")
+
+        with self._wake:
+            if kind in self._newest_only:
+                self._newest[kind] = (kind, fields, arrays)
+            else:
+                self._queue.append((kind, fields, arrays))
+
+            self._wake.notify_all()     # the sending thread, not only a flush() waiting
+
+    def _run(self):
+        while True:
+            with self._wake:
+                while not self._queue and not self._newest:
+                    self._wake.wait()
+
+                # In turn among the newest-only kinds: one taken out goes to
+                # the back when it comes again.
+                message = self._queue.popleft() if self._queue else self._newest.pop(next(iter(self._newest)))
+                self._sending = True
+
+            try:
+                self.link.send(*message)
+            except Closed:
+                return
+            finally:
+                with self._wake:
+                    self._sending = False
+                    self._wake.notify_all()
 
 
 def serve(host, port):

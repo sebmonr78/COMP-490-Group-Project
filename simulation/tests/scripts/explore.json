@@ -1,0 +1,19 @@
+[
+  {"wait_for": "ready", "timeout": 300},
+  {"wait": 3},
+
+  {"label": "cameras up"},
+  {"tilt": -30},
+
+  {"label": "explore: go and look where the map is not sure, then home"},
+  {"explore": 1500},
+  {"wait": 4},
+
+  {"score": "explore_map"},
+  {"build_replica": true},
+  {"wait": 8},
+  {"score_replica": "explore_replica"},
+  {"score_rooms": "explore_rooms"},
+  {"screenshot": "explore_map"},
+  {"quit": true}
+]

@@ -32,9 +32,18 @@ class BrainLink:
 
     def _run(self):
         try:
-            self.link = wire.connect(self.host, self.port, timeout=300.0,
-                                     should_stop=lambda: self.closed)
-            self.link.send("hello", self.hello)
+            link = wire.connect(self.host, self.port, timeout=300.0,
+                                should_stop=lambda: self.closed)
+            link.send("hello", self.hello)
+            # Frames go through an outbox, newest only: sent straight from
+            # the window's loop, a brain not reading yet -- still loading
+            # Depth Anything -- held the whole window still for 7 s while
+            # its pictures filled the socket. The brain only ever works on
+            # the newest frame anyway, and every reading in one is a total
+            # (heading, distance rolled, range), so a frame passed over
+            # loses nothing.
+            self.outbox = wire.Outbox(link, newest_only=("frame",))
+            self.link = link
 
             while not self.closed:
                 message = self.link.receive()
@@ -52,6 +61,7 @@ class BrainLink:
                     # time, which is also how the view knows to redraw.
                     info = dict(message.fields)
                     info["ceiling"] = message.arrays.get("ceiling")
+                    info["ceiling_cube"] = message.arrays.get("ceiling_cube")
                     self.replica = (message.arrays["index"], message.arrays["colour"], info)
                 elif message.kind == "ready":
                     self.ready = True
@@ -65,14 +75,18 @@ class BrainLink:
         return self.link is not None and self.link.open and self.error is None
 
     def send(self, kind, fields=None, arrays=None):
+        """Hand a message to the outbox; never waits for the brain."""
         if self.connected:
             try:
-                self.link.send(kind, fields, arrays)
+                self.outbox.send(kind, fields, arrays)
             except (wire.Closed, OSError) as error:
                 self.error = str(error)
 
     def close(self):
         if self.connected:
             self.send("bye")
+            # Out before the window exits, so the brain saves on a goodbye
+            # and not on a dropped connection.
+            self.outbox.flush(timeout=3.0)
 
         self.closed = True

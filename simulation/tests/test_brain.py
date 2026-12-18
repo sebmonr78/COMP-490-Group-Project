@@ -162,7 +162,6 @@ def the_brain_ignores_truth_it_was_not_given():
     assert frame.true_pose is None, "a frame invented a true pose"
     assert frame.true_depth is None, "a frame invented a true depth"
     assert frame.true_altitude is None, "a frame invented a true altitude"
-    assert frame.true_sightings is None, "a frame invented object sightings"
 
     return "a plain frame carries no truth"
 
@@ -236,9 +235,11 @@ def every_setting_the_code_reads_exists():
 
 # What the drone's own hardware measures, and so all a frame may carry
 # besides oracle fields: the clock, the IMU, the cage's axle encoder, the
-# down-facing rangefinder and the flight controller's vertical speed. The
-# cameras' pictures travel as arrays.
-SENSOR_FIELDS = {"id", "stamp", "imu_yaw", "imu_pitch", "imu_roll", "odometer", "range_down", "climb_rate"}
+# down-facing rangefinders, the flight controller's vertical speed and gyro
+# heading and whether it has landed, and the optical flow sensor. The
+# cameras' pictures and the lidar's ring travel as arrays.
+SENSOR_FIELDS = {"id", "stamp", "imu_yaw", "imu_pitch", "imu_roll", "odometer", "range_down", "climb_rate",
+                 "gyro_yaw", "flow", "range_laser", "landed"}
 
 
 def the_sim_sends_only_what_sensors_measure():
@@ -464,6 +465,156 @@ def a_flying_drone_does_not_clear_the_floor_beneath_it():
     return "the footprint is free only when it is on the ground"
 
 
+def a_box_taken_away_is_marked_gone_through_noisy_depth():
+    """A box put down on clear floor is marked new; taken away, gone -- also
+    when classic stereo leaves the floor where it stood wobbling between free
+    and not sure, frame after frame, instead of plainly free."""
+    U, F, O = occupancy.UNKNOWN, occupancy.FREE, occupancy.OCCUPIED
+    changes = occupancy.Changes((1, 1), hold=5.0, persist=3.0)
+    t = 0.0
+
+    def run(classes, seconds):
+        nonlocal t
+        for k in range(int(seconds * 10)):
+            t += 0.1
+            changes.update(np.array([[classes[k % len(classes)]]], np.uint8), t)
+
+    run([F], 10)                      # clear floor, settled
+    run([O], 10)                      # a box put down
+    new = int(changes.marks[0, 0])
+    run([F, U, F, U, U], 10)          # taken away: free, not sure, free...
+    gone = int(changes.marks[0, 0])
+
+    assert new == occupancy.NEW, f"the box was not marked new (mark {new})"
+    assert gone == occupancy.GONE, f"the box taken away was not marked gone (mark {gone})"
+    assert changes.shown[0, 0] == F, "the map still shows the box"
+
+    return "marked new when put down, gone when taken away through free / not-sure wobble"
+
+
+def a_box_taken_away_during_a_map_correction_is_still_marked_gone():
+    """A loop closure redraws the map and the change tracker starts again
+    from it. A 60 cm box that went meanwhile is not explained by the map
+    shifting a few cm -- it is still marked gone. A wall that moved one cell
+    with the correction is taken as it is, unmarked."""
+    U, F, O = occupancy.UNKNOWN, occupancy.FREE, occupancy.OCCUPIED
+    classes = np.full((40, 40), F, np.uint8)
+    classes[:, 0:2] = O                                 # a wall
+    classes[20:32, 20:32] = O                           # the box, put down earlier
+    changes = occupancy.Changes(classes.shape, hold=5.0, persist=3.0)
+    changes.update(classes, 0.0)
+    changes.marks[20:32, 20:32] = occupancy.NEW
+
+    after = np.full((40, 40), F, np.uint8)
+    after[:, 1:3] = O                                   # the wall, a cell over
+    t = 10.0
+    changes.reset(after, t)
+    for _ in range(50):
+        t += 0.1
+        changes.update(after, t)
+
+    box = changes.marks[20:32, 20:32]
+    assert (box == occupancy.GONE).mean() > 0.9, f"{(box == occupancy.GONE).mean():.0%} of the box marked gone"
+    assert not changes.marks[:, :4].any(), "the wall's one-cell shift was marked as a change"
+
+    return f"{(box == occupancy.GONE).mean():.0%} of the box marked gone; the shifted wall unmarked"
+
+
+def exploring_goes_to_look_where_the_map_is_not_sure():
+    """Room A (4 x 4 m) seen and walled, its 1 m door open onto room B, which
+    the map knows nothing of. Having looked round, the explorer's route leads
+    to the door. Once B is seen too, nothing reachable is unsure: home."""
+    from delta.brain import explore, navmap
+
+    settings = brain_config.load()
+    grid = occupancy.OccupancyGrid(settings.occupancy, (0.0, 0.0))
+
+    def area(x0, y0, x1, y1, value):
+        (c0, r0), (c1, r1) = np.round(grid.to_cells([[x0, y0], [x1, y1]])).astype(int)
+        grid.logodds[r0:r1, c0:c1] = value
+
+    area(-2.0, -2.0, 2.0, 2.0, -2.0)                     # room A, free
+    for wall in ((-2.1, 2.0, 2.1, 2.1), (-2.1, -2.1, 2.1, -2.0), (-2.1, -2.1, -2.0, 2.1),
+                 (2.0, -2.1, 2.1, -0.5), (2.0, 0.5, 2.1, 2.1)):
+        area(*wall, 3.0)
+    area(2.0, -0.5, 2.1, 0.5, -2.0)                      # the door, seen through
+
+    explorer = explore.Explorer(settings.explore, (0.0, 0.0))
+
+    def step(here, yaw):
+        def nav(strict=True):
+            return navmap.build(grid, settings.navigation, wearer_xy=here, wearer_radius=float(settings.drone.radius),
+                                allow_unknown=not strict)
+        return explorer.step(grid.classes(), grid.origin, grid.resolution, nav, here, yaw, 0.0)
+
+    route = None
+    for k in range(40):                                  # looking round where it starts
+        said, route = step((0.0, 0.0), 0.2 * k)
+        if route is not None:
+            break
+
+    assert route is not None and not route["look"], f"no route after looking round: {said}"
+    end = route["points"][-1]
+    assert math.dist(end, (2.05, 0.0)) < 1.0, f"the route ends at {end}, not at the door"
+
+    area(2.1, -2.1, 6.0, 2.1, -2.0)                      # room B, now seen...
+    for wall in ((2.1, 2.0, 6.1, 2.1), (2.1, -2.1, 6.1, -2.0), (6.0, -2.1, 6.1, 2.1)):
+        area(*wall, 3.0)                                 # ...and walled
+    said, route = step(end, 0.0)                         # there: look round
+    assert route is not None and route["look"], "did not stop to look at the door"
+    for k in range(40):
+        said, route = step(end, 0.2 * k)
+        if route is not None:
+            break
+
+    assert explorer.phase == "home", f"phase {explorer.phase} with nothing left unsure: {said}"
+    assert math.dist(route["points"][-1], (0.0, 0.0)) < 0.5, "the route home does not end at home"
+
+    return f"to the door ({end[0]:+.1f}, {end[1]:+.1f}), then home: {said[0][:60]}"
+
+
+def a_nearby_check_stays_near_and_comes_back():
+    """At a stop on a route, the brain looks at what its map is unsure of
+    close by -- and only close by. The same room A with its door onto unseen
+    room B, 2 m from the stop: within 3 m it goes to the door, within 1 m it
+    has nothing to check and stays; neither starts by turning round (the
+    stop has just looked round)."""
+    from delta.brain import explore, navmap
+
+    settings = brain_config.load()
+    grid = occupancy.OccupancyGrid(settings.occupancy, (0.0, 0.0))
+
+    def area(x0, y0, x1, y1, value):
+        (c0, r0), (c1, r1) = np.round(grid.to_cells([[x0, y0], [x1, y1]])).astype(int)
+        grid.logodds[r0:r1, c0:c1] = value
+
+    area(-2.0, -2.0, 2.0, 2.0, -2.0)
+    for wall in ((-2.1, 2.0, 2.1, 2.1), (-2.1, -2.1, 2.1, -2.0), (-2.1, -2.1, -2.0, 2.1),
+                 (2.0, -2.1, 2.1, -0.5), (2.0, 0.5, 2.1, 2.1)):
+        area(*wall, 3.0)
+    area(2.0, -0.5, 2.1, 0.5, -2.0)
+
+    def first_move(radius):
+        explorer = explore.Explorer(settings.explore, (0.0, 0.0), radius=radius, look_first=False)
+
+        def nav(strict=True):
+            return navmap.build(grid, settings.navigation, wearer_xy=(0.0, 0.0),
+                                wearer_radius=float(settings.drone.radius), allow_unknown=not strict)
+
+        said, route = explorer.step(grid.classes(), grid.origin, grid.resolution, nav, (0.0, 0.0), 0.0, 0.0)
+        return explorer.phase, route, said
+
+    phase, route, said = first_move(3.0)
+    assert phase == "go" and route is not None and not route["look"], f"within 3 m it did not go: {phase}, {said}"
+    assert math.dist(route["points"][-1], (2.05, 0.0)) < 1.0, f"it went to {route['points'][-1]}, not the door"
+
+    phase, route, said = first_move(1.0)
+    assert phase == "home", f"within 1 m there is nothing to check, yet: {phase}, {said}"
+    assert math.dist(route["points"][-1], (0.0, 0.0)) < 0.5, "it did not stay at the stop"
+
+    return "within 3 m: to the door 2 m away; within 1 m: stays at the stop"
+
+
 def a_loop_closure_redraws_the_map():
     """What RTAB-Map buys over plain odometry: when it recognises somewhere,
     every pose behind it is corrected and the kept scans are redrawn. Without
@@ -495,6 +646,47 @@ def a_loop_closure_redraws_the_map():
     assert (after == FREE).sum() > 0, "the redraw lost the map"
 
     return f"{kept} scans redrawn at corrected poses"
+
+
+def a_redrawn_map_keeps_the_evidence_it_had():
+    """Three frames from each of two spots 25 cm apart make the live map sure
+    of a wall 2 m ahead; one scan a spot is kept for redrawing. Redrawn once
+    each, the wall fell back to "not sure" after every loop closure. But a
+    person 1 m ahead in the kept frame only, gone by the next, is a passer-by
+    live, and must not be made solid by counting that frame three times.
+    (So a kept scan's hits count twice at most, and wall that only one spot
+    saw -- or saw past the person -- stays "not sure": about one cell in ten.
+    Drawn once each, none of the wall survived.)"""
+    settings = brain_config.load().occupancy
+    room = _room(0.15)
+    wall = np.minimum(room.depth, 2.0)
+    nearer = np.minimum(room.depth, 1.75)               # the same wall, from 25 cm on
+    person = wall.copy()
+    person[:280, 430:530] = 1.0
+
+    grid = occupancy.OccupancyGrid(settings, (0.0, 0.0))
+    spots = {7: np.eye(4), 8: np.eye(4)}
+    spots[8][0, 3] = 0.25
+
+    for anchor, pose in spots.items():
+        for depth in ((person, wall, wall) if anchor == 7 else (nearer, nearer, nearer)):
+            grid.add(occupancy.make_scan(depth, room.K, 0.15, settings, footprint=(0.0, 0.0, 0.15), anchor=anchor),
+                     pose)
+
+    live = grid.classes()
+    grid.rebuild(spots)
+    redrawn = grid.classes()
+    walls_live = int((live == occupancy.OCCUPIED).sum())
+    walls_redrawn = int(((redrawn == occupancy.OCCUPIED) & (live == occupancy.OCCUPIED)).sum())
+    there = np.round(grid.to_cells([[1.0, 0.0]])).astype(int)[0]
+    ghost = redrawn[there[1] - 1:there[1] + 2, there[0] - 1:there[0] + 2]
+
+    assert len(grid.scans) == 2, f"{len(grid.scans)} scans kept from two spots, not 2"
+    assert walls_live > 0, "six looks at a wall did not make it solid"
+    assert walls_redrawn >= 0.8 * walls_live, f"redrawn: {walls_redrawn} of {walls_live} wall cells still solid"
+    assert not (ghost == occupancy.OCCUPIED).any(), "the passer-by in the kept frame was redrawn solid"
+
+    return f"{walls_redrawn} of {walls_live} wall cells solid after the redraw; the passer-by not"
 
 
 # ---------------------------------------------------------------------
@@ -580,6 +772,76 @@ def the_brain_knows_how_high_the_ceiling_is():
     assert np.all(np.abs(over_wall - 2.4) <= 0.05), f"a patch took the wardrobe top: {over_wall}"
 
     return f"ceiling over the drone {here:.2f} m (true 2.40); wall alone: none; wardrobe under it: 2.40"
+
+
+def noise_above_the_ceiling_does_not_raise_it():
+    """Rough depth scatters a 2.4 m ceiling 20 cm up and down. The highest
+    full layer is then noise above it; the median of the cubes that face
+    down is the ceiling."""
+    from delta.brain import replica as replica_module
+
+    settings = brain_config.load().replica.ceiling
+    v = 0.05
+    rng = np.random.default_rng(3)
+    grid = np.arange(0.0, 0.5, v) + v / 2
+    layers = np.round(rng.normal(2.4, 0.08, (len(grid), len(grid), 8)) / v) * v + v / 2
+    centres = np.array([(x, y, z) for i, x in enumerate(grid) for j, y in enumerate(grid) for z in layers[i, j]],
+                       np.float32)
+    highest = replica_module.find_ceiling(centres, v, settings).at((0.25, 0.25))
+    median = replica_module.find_ceiling(centres, v, settings, np.ones(len(centres), bool)).at((0.25, 0.25))
+
+    assert abs(median - 2.4) <= 0.05, f"the median ceiling: {median:.2f} m (true 2.40)"
+    assert highest > median, f"the highest layer ({highest:.2f}) should be the one fooled, not the median"
+
+    return f"scattered 8 cm: highest full layer {highest:.2f} m, median of facing-down cubes {median:.2f} m (true 2.40)"
+
+
+def the_ceiling_is_told_from_the_walls():
+    """A camera 15 cm up, a 2.4 m ceiling, a wall 3 m ahead: the ceiling's
+    cubes say they are ceiling, the wall's and the floor's do not -- also
+    when bad depth puts the ceiling 45 cm too high, as Depth Anything does,
+    because it still faces down. And a saved replica remembers which."""
+    import tempfile
+
+    from delta.brain import replica as replica_module
+
+    settings = brain_config.load().replica
+    lens = 0.15
+    room = _room(lens, ceiling=2.4 - lens)
+    depth = np.minimum(room.depth, 3.0).astype(np.float32)
+    rgb = np.zeros(depth.shape + (3,), np.uint8)
+    found = {}
+
+    # Bad depth: everything on the ceiling 20% too far, so 2.25 m over the
+    # lens comes out 2.7 m over it -- the ceiling at 2.85 m.
+    too_far = depth.copy()
+    on_ceiling = (np.arange(depth.shape[0])[:, None] < depth.shape[0] / 2) & (depth < 3.0)
+    too_far[on_ceiling] *= 1.2
+
+    for name, d, height in (("true", depth, 2.4), ("too high", too_far, 2.85)):
+        replica = replica_module.Replica(settings)
+        replica.add(replica_module.make_view(d, room.K, rgb, lens, settings, anchor=1), np.eye(4))
+        centres, _, is_ceiling = replica.cloud(ceiling=True)
+
+        ceiling = (np.abs(centres[:, 2] - height) < 0.08) & (centres[:, 0] < 2.9)
+        wall = (np.abs(centres[:, 0] - 3.0) < 0.06) & (centres[:, 2] > 0.1) & (centres[:, 2] < 2.3)
+        floor = centres[:, 2] < 0.1
+
+        assert ceiling.sum() > 100 and wall.sum() > 100, f"{name}: {ceiling.sum()} ceiling, {wall.sum()} wall cubes"
+        assert is_ceiling[ceiling].mean() > 0.9, f"{name}: only {is_ceiling[ceiling].mean():.0%} of the ceiling is ceiling"
+        assert is_ceiling[wall].mean() < 0.05, f"{name}: {is_ceiling[wall].mean():.0%} of the wall is ceiling"
+        assert not is_ceiling[floor].any(), f"{name}: floor taken for ceiling"
+        found[name] = (is_ceiling[ceiling].mean(), is_ceiling[wall].mean())
+
+    with tempfile.TemporaryDirectory() as folder:
+        replica.save(f"{folder}/replica.npz")
+        again = replica_module.Replica(settings)
+        again.load(f"{folder}/replica.npz")
+        again.rebuild({1: np.eye(4)})
+
+    assert np.array_equal(again.cloud(ceiling=True)[2], is_ceiling), "the saved replica forgot which cubes are ceiling"
+
+    return ", ".join(f"{name}: ceiling {c:.0%} ceiling, wall {w:.0%}" for name, (c, w) in found.items()) + "; kept on saving"
 
 
 # ---------------------------------------------------------------------
@@ -812,417 +1074,6 @@ def an_open_plan_kitchen_is_one_room_with_the_living_room():
     return f"one room of {found.rooms[0].area:.1f} m2 across a 2.5 m opening"
 
 
-# ---------------------------------------------------------------------
-# Objects (objects.py)
-# ---------------------------------------------------------------------
-
-
-def _object_settings(**changes):
-    settings = brain_config.load().objects
-    settings.update(changes)
-    return settings
-
-
-_FRAME = [0]
-
-
-def _lens_at(x, y, yaw, anchor=0, node_poses=None):
-    """A Fix-like pose of the left lens at (x, y), facing yaw, 0.15 m up (a new frame each)."""
-    from types import SimpleNamespace
-    from delta import frames
-
-    pose = frames.from_planar(x, y, yaw, z=0.15)
-    node_poses = node_poses or {0: np.eye(4)}
-    _FRAME[0] += 1
-    return SimpleNamespace(pose=pose, anchor=anchor, frame=_FRAME[0],
-                           anchor_from_base=frames.invert(node_poses[anchor]) @ pose)
-
-
-def _seen(fix, label, world_xyz, size=(0.5, 0.8, 0.5)):
-    """What a perfect detector reports for an object at world_xyz, seen from fix."""
-    from delta import frames
-
-    optical = frames.invert(frames.world_from_optical(fix.pose))
-    point = optical[:3, :3] @ np.asarray(world_xyz, float) + optical[:3, 3]
-    return {"label": label, "xyz": point.tolist(), "size": list(size)}
-
-
-def an_object_is_remembered_where_it_was_seen():
-    """A sighting in camera axes lands at the right place on the map."""
-    from delta.brain import objects
-
-    memory = objects.ObjectMemory(_object_settings())
-    nodes = {0: np.eye(4)}
-
-    for x in (0.0, 0.2, 0.4, 0.6):
-        fix = _lens_at(x, 0.0, 0.3, node_poses=nodes)
-        memory.add([_seen(fix, "chair", (3.0, 1.5, 0.4))], fix, nodes)
-
-    listing = memory.listing(nodes)
-    assert len(listing) == 1, f"one chair seen four times became {len(listing)} objects"
-    chair = listing[0]
-    error = math.hypot(chair["x"] - 3.0, chair["y"] - 1.5)
-    assert error < 0.01, f"the chair is {error:.2f} m from where it was"
-    assert chair["confirmed"], "seen 4 times from 0.6 m apart, it should be trusted"
-
-    return f"4 sightings -> 1 chair, {error * 100:.1f} cm off, confirmed"
-
-
-def one_glimpse_is_not_trusted():
-    """Seen once, or many times from one spot, an object is not confirmed."""
-    from delta.brain import objects
-
-    memory = objects.ObjectMemory(_object_settings())
-    nodes = {0: np.eye(4)}
-    fix = _lens_at(0.0, 0.0, 0.0, node_poses=nodes)
-
-    for _ in range(6):
-        memory.add([_seen(fix, "tv", (2.0, 0.0, 1.0))], fix, nodes)
-
-    once = objects.ObjectMemory(_object_settings())
-    once.add([_seen(fix, "couch", (2.0, 1.0, 0.4))], fix, nodes)
-
-    assert not memory.listing(nodes)[0]["confirmed"], "6 sightings from one spot were trusted"
-    assert not once.listing(nodes)[0]["confirmed"], "one sighting was trusted"
-
-    return "one spot or one glimpse: not trusted"
-
-
-def two_things_side_by_side_stay_two():
-    """Different classes never merge; the same class far apart stays separate."""
-    from delta.brain import objects
-
-    memory = objects.ObjectMemory(_object_settings())
-    nodes = {0: np.eye(4)}
-    fix = _lens_at(0.0, 0.0, 0.0, node_poses=nodes)
-    memory.add([
-        _seen(fix, "chair", (2.0, 0.0, 0.4)),
-        _seen(fix, "table", (2.0, 0.2, 0.4)),
-        _seen(fix, "chair", (2.0, 2.5, 0.4)),
-    ], fix, nodes)
-
-    labels = sorted(o["label"] for o in memory.listing(nodes))
-    assert labels == ["chair", "chair", "table"], f"got {labels}"
-
-    return "chair, table and a second chair stay 3 objects"
-
-
-def an_object_moves_with_its_node_after_a_loop_closure():
-    """Seen from node 7, it follows node 7 when RTAB-Map corrects it."""
-    from delta import frames
-    from delta.brain import objects
-
-    memory = objects.ObjectMemory(_object_settings())
-    before = {7: frames.from_planar(1.0, 0.0, 0.0)}
-    fix = _lens_at(1.0, 0.0, 0.0, anchor=7, node_poses=before)
-    memory.add([_seen(fix, "fridge", (4.0, 0.0, 0.9))], fix, before)
-
-    after = {7: frames.from_planar(1.3, 0.2, 0.0)}      # the node moved 0.3 east, 0.2 north
-    moved = memory.listing(after)[0]
-    assert abs(moved["x"] - 4.3) < 1e-6 and abs(moved["y"] - 0.2) < 1e-6, \
-        f"the fridge did not follow its node: {moved['x']:.2f}, {moved['y']:.2f}"
-
-    return "the fridge moved 0.36 m with its node"
-
-
-def saved_objects_hold_only_trusted_ones_and_the_views():
-    """objects.json: confirmed objects only, plus where the drone looked from."""
-    import tempfile
-    from pathlib import Path as _Path
-    from delta.brain import objects
-
-    memory = objects.ObjectMemory(_object_settings())
-    nodes = {0: np.eye(4)}
-
-    for x in (0.0, 0.6, 1.2):
-        fix = _lens_at(x, 0.0, 0.0, node_poses=nodes)
-        memory.add([_seen(fix, "bed", (4.0, 0.0, 0.3))], fix, nodes)
-
-    glimpse = _lens_at(1.2, 0.0, 1.5, node_poses=nodes)
-    memory.add([_seen(glimpse, "vase", (1.2, 2.0, 1.0))], glimpse, nodes)
-
-    with tempfile.TemporaryDirectory() as folder:
-        path = _Path(folder) / "objects.json"
-        kept = memory.save(path, nodes, {"hfov": 90.0, "max_range": 5.0})
-        data = json.loads(path.read_text())
-
-    assert kept == 1 and [o["label"] for o in data["objects"]] == ["bed"], \
-        f"saved {[o['label'] for o in data['objects']]}"
-    assert len(data["views"]) >= 3, f"only {len(data['views'])} views kept"
-    assert data["camera"]["hfov"] == 90.0
-
-    return f"1 trusted object saved, {len(data['views'])} views"
-
-
-# ---------------------------------------------------------------------
-# Exploring on its own (explore.py)
-# ---------------------------------------------------------------------
-
-
-class _Grid:
-    """Just enough of an occupancy grid: 5 cm cells, -1 free, +1 solid, 0 unseen."""
-
-    def __init__(self, cells):
-        self.logodds = np.asarray(cells, dtype=np.float32)
-        self.resolution = 0.05
-        self.origin = np.array([0.0, 0.0])
-        self.free_below = -0.5
-        self.occupied_above = 0.5
-
-    def known_bounds(self, margin=1.0):
-        rows, cols = np.nonzero(self.logodds != 0.0)
-        pad = int(round(margin / self.resolution))
-        return (max(0, rows.min() - pad), min(self.logodds.shape[0], rows.max() + pad + 1),
-                max(0, cols.min() - pad), min(self.logodds.shape[1], cols.max() + pad + 1))
-
-
-def _two_rooms(seen_second):
-    """Two 4 x 4 m rooms side by side, a 1 m doorway between; the first one seen.
-
-    Cells are 5 cm, the house is 10 x 6 m. The second room is unseen unless
-    `seen_second`.
-    """
-    cells = np.zeros((120, 200), np.float32)
-    cells[20:100, 20:100] = -1.0                       # first room's floor
-    if seen_second:
-        cells[20:100, 100:180] = -1.0
-    cells[18:20, 18:182] = cells[100:102, 18:182] = 1.0  # walls round both
-    cells[18:102, 18:20] = cells[18:102, 180:182] = 1.0
-    cells[18:102, 99:101] = 1.0                        # the wall between...
-    cells[50:70, 99:101] = -1.0                        # ...with a doorway
-    return _Grid(cells)
-
-
-def _explorer(**changes):
-    from delta.brain import explore
-
-    settings = brain_config.load().exploration
-    settings.update(changes)
-    return explore.Explorer(settings)
-
-
-def exploring_heads_for_the_unseen_room():
-    """The frontier is the doorway; the route goes through it."""
-    explorer = _explorer()
-    navigation = brain_config.load().navigation
-    explorer.looked(1)                                 # the first look-around done
-
-    points = explorer.step(_two_rooms(False), navigation, (2.0, 3.0), 0.15)
-
-    assert points, f"no route chosen: {explorer.report()['message']}"
-    goal = points[-1]
-    assert 4.5 < goal[0] < 5.6 and 2.4 < goal[1] < 3.6, f"went for {goal}, not the doorway at (5, 3)"
-    assert explorer.report()["phase"] == "travel"
-
-    return f"goal at ({goal[0]:.1f}, {goal[1]:.1f}), the doorway"
-
-
-def exploring_looks_round_on_arrival_and_then_moves_on():
-    explorer = _explorer(look_spacing=1.0)
-    navigation = brain_config.load().navigation
-    grid = _two_rooms(False)
-    explorer.looked(1)
-    points = explorer.step(grid, navigation, (2.0, 3.0), 0.15)
-
-    cleared = explorer.step(grid, navigation, tuple(points[-1]), 0.15)
-    report = explorer.report()
-    assert cleared == [] and report["phase"] == "look" and report["look"] == 2, f"on arrival: {report}"
-
-    explorer.looked(1)                                 # an old look-around: ignored
-    assert explorer.report()["phase"] == "look"
-    explorer.looked(2)
-    assert explorer.report()["phase"] == "travel"      # choosing again
-
-    return "arrive, turn round, choose again"
-
-
-def exploring_stops_when_everything_is_seen():
-    explorer = _explorer()
-    explorer.looked(1)
-    explorer.step(_two_rooms(True), brain_config.load().navigation, (2.0, 3.0), 0.15)
-    report = explorer.report()
-    assert report["phase"] == "done", f"both rooms seen and still {report}"
-
-    return report["message"]
-
-
-def exploring_gives_up_on_a_goal_it_cannot_get_closer_to():
-    explorer = _explorer(give_up_after=0.0)
-    navigation = brain_config.load().navigation
-    grid = _two_rooms(False)
-    explorer.looked(1)
-    explorer.step(grid, navigation, (2.0, 3.0), 0.15)
-    goal = explorer.goal
-
-    explorer.step(grid, navigation, (2.0, 3.0), 0.15)  # no closer...
-    explorer.step(grid, navigation, (2.0, 3.0), 0.15)  # ...still not
-    assert explorer.goal is None and goal in explorer.avoid, "kept driving at a goal it never got nearer"
-
-    explorer.step(grid, navigation, (2.0, 3.0), 0.15)
-    report = explorer.report()
-    assert report["phase"] == "done", f"the only frontier was given up, yet {report}"
-
-    return "gave up, and with nothing else left, stopped"
-
-
-def exploring_does_not_turn_round_again_near_the_last_look():
-    """Arriving a step from where it last looked round: straight on, no spin."""
-    explorer = _explorer(look_spacing=5.0)
-    navigation = brain_config.load().navigation
-    grid = _two_rooms(False)
-    explorer.looked(1)
-    points = explorer.step(grid, navigation, (2.0, 3.0), 0.15)
-    explorer.step(grid, navigation, tuple(points[-1]), 0.15)
-    report = explorer.report()
-    assert report["look"] == 1 and report["phase"] == "travel", f"spun again: {report}"
-
-    return "2.6 m from the last look-around: no new one"
-
-
-def exploring_keeps_off_unseen_floor_and_away_from_walls():
-    """The route stays on seen floor, wide of the walls, even to reach the doorway."""
-    explorer = _explorer()
-    navigation = brain_config.load().navigation
-    grid = _two_rooms(False)
-    explorer.looked(1)
-    points = explorer.step(grid, navigation, (1.5, 1.5), 0.15)
-    assert points, explorer.report()["message"]
-
-    worst = math.inf
-    for (x0, y0), (x1, y1) in zip(points, points[1:]):
-        for t in np.linspace(0.0, 1.0, 40):
-            x, y = x0 + t * (x1 - x0), y0 + t * (y1 - y0)
-            row, col = int(round(y / 0.05)), int(round(x / 0.05))
-            assert grid.logodds[row, col] < 0, f"the route crosses unseen or solid floor at ({x:.2f}, {y:.2f})"
-            r0, c0 = max(0, row - 20), max(0, col - 20)
-            near = grid.logodds[r0:row + 21, c0:col + 21] > 0
-            if near.any():
-                rr, cc = np.nonzero(near)
-                worst = min(worst, float(np.hypot(rr + r0 - row, cc + c0 - col).min()) * 0.05)
-    assert worst >= 0.2, f"the route passes {worst:.2f} m from a wall"
-
-    return f"seen floor all the way, {worst:.2f} m from the nearest wall"
-
-
-def a_bump_gives_the_goal_up_and_blocks_the_spot():
-    explorer = _explorer()
-    navigation = brain_config.load().navigation
-    grid = _two_rooms(False)
-    explorer.looked(1)
-    explorer.step(grid, navigation, (2.0, 3.0), 0.15)
-    goal = explorer.goal
-
-    explorer.bumped((4.8, 3.0))                         # something in the doorway
-    assert explorer.goal is None and goal in explorer.avoid, "kept the goal after bumping"
-
-    nav = explorer._nav(grid, navigation, (2.0, 3.0), 0.15)
-    assert nav.is_blocked((4.8, 3.0)), "the bumped spot is not blocked on the explorer's map"
-
-    return "goal dropped, spot blocked"
-
-
-def exploring_drives_round_a_wall_that_appears_on_the_way():
-    """Replanned on the newer map, the route goes round what was seen meanwhile."""
-    explorer = _explorer(replan_seconds=0.0)
-    navigation = brain_config.load().navigation
-    grid = _two_rooms(False)
-    explorer.looked(1)
-    first = explorer.step(grid, navigation, (1.5, 3.0), 0.15)
-    assert first, explorer.report()["message"]
-
-    grid.logodds[52:68, 60:64] = 1.0                    # a cupboard seen half-way there
-    again = explorer.step(grid, navigation, (1.5, 3.0), 0.15)
-    assert again, f"no new route: {explorer.report()['message']}"
-    crosses = any(2.95 <= x0 + t * (x1 - x0) <= 3.25 and 2.55 <= y0 + t * (y1 - y0) <= 3.45
-                  for (x0, y0), (x1, y1) in zip(again, again[1:]) for t in np.linspace(0, 1, 50))
-    assert not crosses, "the new route still goes through the cupboard"
-
-    return f"replanned round it, {len(again)} corners"
-
-
-def coming_back_it_rechecks_the_old_spots_first():
-    """Started from an old scan: wait to recognise the map, revisit, then explore."""
-    explorer = _explorer()
-    navigation = brain_config.load().navigation
-    grid = _two_rooms(False)
-    explorer.revisit = [(3.0, 1.5), (1.0, 4.5)]
-
-    explorer.looked(1)
-    explorer.wait_for_map()                             # not recognised yet: turn round again
-    report = explorer.report()
-    assert report["phase"] == "look" and report["look"] == 2, f"while waiting: {report}"
-
-    explorer.looked(2)
-    points = explorer.step(grid, navigation, (1.2, 3.8), 0.15)
-    assert points and math.dist(points[-1], (1.0, 4.5)) <= 0.45, \
-        f"went to {points and points[-1]}, not the nearest old spot (1.0, 4.5)"
-
-    explorer.step(grid, navigation, tuple(points[-1]), 0.15)
-    assert explorer.report()["phase"] == "look", "an old spot is always looked round again"
-    assert explorer.saved()["looks"][-1] == [3.0, 1.5], "the spot not yet revisited was not kept"
-
-    explorer.forget_revisits()
-    assert explorer.revisit == []
-
-    return "turned until recognised, then the nearest old spot, and looked round"
-
-
-def a_slightly_wrong_pose_does_not_make_two_of_one_object():
-    """Seen from two sides with the pose a few degrees out: still one couch."""
-    from delta.brain import objects
-
-    memory = objects.ObjectMemory(_object_settings())
-    nodes = {0: np.eye(4)}
-    couch = (3.0, 0.0, 0.4)
-    # From the west, the pose right; then from the far side with the pose
-    # believed 8 degrees off: the couch lands about 0.8 m from the first.
-    for x in (0.0, 0.3):
-        fix = _lens_at(x, 0.0, 0.0, node_poses=nodes)
-        memory.add([_seen(fix, "couch", couch, size=(2.0, 0.8, 0.9))], fix, nodes)
-    for y in (5.5, 5.8):
-        truth = _lens_at(3.0, y, -math.pi / 2, node_poses=nodes)
-        believed = _lens_at(3.0, y, -math.pi / 2 + math.radians(8), node_poses=nodes)
-        memory.add([_seen(truth, "couch", couch, size=(2.0, 0.8, 0.9))], believed, nodes)
-
-    listing = memory.listing(nodes)
-    assert len(listing) == 1, f"one couch became {len(listing)}"
-    assert listing[0]["uncertainty"] > 0.2, f"the sightings disagreed but uncertainty is {listing[0]['uncertainty']}"
-
-    return f"1 couch, uncertainty {listing[0]['uncertainty']:.2f} m"
-
-
-def two_chairs_seen_together_are_never_merged():
-    from delta.brain import objects
-
-    memory = objects.ObjectMemory(_object_settings())
-    nodes = {0: np.eye(4)}
-    for x in (0.0, 0.4, 0.8):
-        fix = _lens_at(x, 0.0, 0.0, node_poses=nodes)
-        memory.add([_seen(fix, "chair", (3.0, 0.0, 0.4)), _seen(fix, "chair", (3.0, 0.6, 0.4))], fix, nodes)
-
-    assert len(memory.listing(nodes)) == 2, f"two chairs 0.6 m apart became {len(memory.listing(nodes))}"
-    return "2 chairs 0.6 m apart stay 2"
-
-
-def near_sightings_count_for_more():
-    """A sighting from 1 m outweighs one from 5 m."""
-    from delta.brain import objects
-
-    memory = objects.ObjectMemory(_object_settings())
-    nodes = {0: np.eye(4)}
-    near = _lens_at(4.0, 0.0, 0.0, node_poses=nodes)
-    memory.add([_seen(near, "tv", (5.0, 0.0, 1.0))], near, nodes)
-    far_truth = _lens_at(0.0, 0.0, 0.0, node_poses=nodes)
-    far_believed = _lens_at(0.0, 0.0, math.radians(4), node_poses=nodes)   # puts it 0.35 m off
-    memory.add([_seen(far_truth, "tv", (5.0, 0.0, 1.0))], far_believed, nodes)
-
-    tv = memory.listing(nodes)[0]
-    error = math.hypot(tv["x"] - 5.0, tv["y"])
-    assert error < 0.1, f"the far, wrong sighting pulled it {error:.2f} m (an even average: 0.17)"
-
-    return f"{error * 100:.0f} cm off, not 17"
-
-
 TESTS = [
     the_brain_cannot_reach_the_simulator,
     the_truth_is_only_sent_when_asked_for,
@@ -1235,9 +1086,16 @@ TESTS = [
     a_scan_marks_floor_free_and_walls_solid,
     a_table_is_occupied_and_what_is_under_it_is_not_free,
     a_flying_drone_does_not_clear_the_floor_beneath_it,
+    a_box_taken_away_is_marked_gone_through_noisy_depth,
+    a_box_taken_away_during_a_map_correction_is_still_marked_gone,
+    exploring_goes_to_look_where_the_map_is_not_sure,
+    a_nearby_check_stays_near_and_comes_back,
     a_loop_closure_redraws_the_map,
+    a_redrawn_map_keeps_the_evidence_it_had,
     the_replica_puts_a_red_wall_where_it_is,
     the_brain_knows_how_high_the_ceiling_is,
+    noise_above_the_ceiling_does_not_raise_it,
+    the_ceiling_is_told_from_the_walls,
     the_height_survives_flying_over_a_table,
     something_low_at_the_edge_of_the_cone_leaves_no_trace,
     climbing_up_stairs_is_not_taken_for_floor,
@@ -1245,23 +1103,6 @@ TESTS = [
     two_rooms_are_split_at_their_door,
     furniture_does_not_split_a_room,
     an_open_plan_kitchen_is_one_room_with_the_living_room,
-    an_object_is_remembered_where_it_was_seen,
-    one_glimpse_is_not_trusted,
-    two_things_side_by_side_stay_two,
-    an_object_moves_with_its_node_after_a_loop_closure,
-    saved_objects_hold_only_trusted_ones_and_the_views,
-    a_slightly_wrong_pose_does_not_make_two_of_one_object,
-    two_chairs_seen_together_are_never_merged,
-    near_sightings_count_for_more,
-    exploring_heads_for_the_unseen_room,
-    exploring_looks_round_on_arrival_and_then_moves_on,
-    exploring_stops_when_everything_is_seen,
-    exploring_gives_up_on_a_goal_it_cannot_get_closer_to,
-    exploring_does_not_turn_round_again_near_the_last_look,
-    exploring_keeps_off_unseen_floor_and_away_from_walls,
-    a_bump_gives_the_goal_up_and_blocks_the_spot,
-    exploring_drives_round_a_wall_that_appears_on_the_way,
-    coming_back_it_rechecks_the_old_spots_first,
 ]
 
 

@@ -139,20 +139,74 @@ def takes_off_smoothly(simulator, drone):
     )
 
 
+# A wall nearer than this, in metres of travel, is a nudge, not a flight.
+MIN_FLIGHT = 0.5
+
+# One step of the flight, in metres. The drone may stop short of the wall,
+# but never get further past it than this.
+STEP = 0.05
+
+
+def wall_to_fly_at(simulator, drone):
+    """The nearest wall along a compass line, as (distance, direction).
+
+    Square to the axes, so a blocked step is a stop: drive() slides along
+    a wall met at an angle, and a slide is not what this test is asking
+    about. A ray finds the wall; it is the collision test, not the ray,
+    that has to stop the sphere there.
+    """
+    found = None
+
+    for direction in (
+        mn.Vector3(1.0, 0.0, 0.0),
+        mn.Vector3(-1.0, 0.0, 0.0),
+        mn.Vector3(0.0, 0.0, 1.0),
+        mn.Vector3(0.0, 0.0, -1.0),
+    ):
+        distance = world.first_hit(
+            simulator, drone.position, direction, 30.0, drone.object.object_id
+        )
+
+        if distance is None or distance - drone.radius < MIN_FLIGHT:
+            continue
+
+        if found is None or distance < found[0]:
+            found = (distance, direction)
+
+    return found
+
+
 def flight_is_blocked_by_the_building(simulator, drone):
-    """Fly at the house until it stops us. Something must.
+    """Fly at a wall until it stops us. It must, and at the wall.
 
     This is the test that matters. If collision is not working the drone
     simply keeps going, so the failure is "nothing happened" rather than an
     exception, and only a check like this one will see it.
+
+    The wall is found, not assumed, for the same reason the rolling test
+    chooses its direction. This used to fly north, always, and in house
+    102816036 north of the start is an open front door: the drone flew out
+    through it, on across 30 m of nothing, and the test reported collision
+    broken when there was simply nothing in the way. Measured: the same
+    code passed in the house before it, where north was a wall 0.70 m away.
     """
+    wall = wall_to_fly_at(simulator, drone)
+
+    assert wall is not None, (
+        "no wall within 30 m along any compass line -- the drone is "
+        "outdoors, or the building is not in Bullet's world"
+    )
+
+    distance, direction = wall
+    reach = distance - drone.radius
+
     start = drone.position
     blocked_after = None
 
     for attempt in range(600):
         was = drone.position
 
-        drone.drive(mn.Vector3(0.0, 0.0, -0.05), simulator.pathfinder)
+        drone.drive(direction * STEP, simulator.pathfinder)
 
         if (drone.position - was).length() < 1e-6:
             blocked_after = attempt
@@ -161,11 +215,16 @@ def flight_is_blocked_by_the_building(simulator, drone):
     flown = (drone.position - start).length()
 
     assert blocked_after is not None, (
-        "the drone flew 30 m without hitting anything -- collision "
-        "detection is not working"
+        f"flew {flown:.2f} m at a wall {reach:.2f} m away without hitting "
+        "anything -- collision detection is not working"
     )
 
-    return f"stopped by the building after {flown:.2f} m"
+    assert flown <= reach + STEP, (
+        f"stopped {flown:.2f} m out, past the wall {reach:.2f} m out -- "
+        "it went through"
+    )
+
+    return f"stopped by the building after {flown:.2f} m, the wall {reach:.2f} m out"
 
 
 def climbing_stops_below_the_ceiling(simulator, drone):

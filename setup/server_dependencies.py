@@ -29,6 +29,7 @@ MINIFORGE_URL = (
 )
 SYSTEM_PACKAGES = (
     "ca-certificates", "curl", "wget", "git", "git-lfs", "build-essential", "pkg-config", "psmisc",
+    "openssl",
     "python3-venv", "xvfb", "xauth", "x11vnc", "novnc", "websockify",
     "libegl1", "libgl1", "libgl1-mesa-dri", "libopengl0", "libglfw3",
     "libglu1-mesa", "libxrandr2", "libxi6", "libxcursor1", "libxinerama1",
@@ -546,7 +547,7 @@ class Installer:
         rtabmap = self.setup_conda_env("rtabmap", RTABMAP_REQUIREMENTS, None, check=self.rtabmap_probe)
         self.setup_bridge(rtabmap)
         base_python = str(brain / "bin/python") if brain else sys.executable
-        self.setup_venv("app/venv", "app/requirements.txt", "fastapi,uvicorn,httpx", base_python)
+        self.setup_venv("app/venv", "app/requirements.txt", "fastapi,uvicorn,httpx,wsproto", base_python)
         self.setup_venv("physical-drone/venv", "physical-drone/requirements.txt", "mujoco,glfw,numpy,matplotlib,PIL", base_python)
         if self.failures:
             self.say("Not ready: " + ", ".join(self.failures))

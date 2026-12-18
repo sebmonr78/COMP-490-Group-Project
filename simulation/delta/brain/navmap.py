@@ -52,9 +52,11 @@ class NavMap:
         return cell is None or bool(self.blocked[cell])
 
 
-def build(grid, settings, wearer_xy=None, wearer_radius=0.3):
-    """The navigation map for everything the grid knows, or None if empty."""
-    fringe = float(settings.unknown_fringe)
+def build(grid, settings, wearer_xy=None, wearer_radius=0.3, allow_unknown=True):
+    """The navigation map for everything the grid knows, or None if empty.
+    With `allow_unknown` False, the body must fit on seen floor: unseen
+    cells are kept clear of like solid ones."""
+    fringe = float(settings.unknown_fringe) if allow_unknown else 0.0
     bounds = grid.known_bounds(margin=fringe + 0.5)
 
     if bounds is None:
@@ -78,6 +80,15 @@ def build(grid, settings, wearer_xy=None, wearer_radius=0.3):
 
     blocked = clearance < margin
     blocked |= unknown & (to_free > fringe)
+
+    # Exploring: a lidar ray's one-cell line of free floor reaches through a
+    # doorway into a room no camera has seen; routed along it, the drone met
+    # what stood beside the ray and sat stuck. Only unseen stretches 25 cm
+    # across and more: classic stereo leaves specks of "not sure" all over
+    # seen floor, and kept clear of, they closed whole corridors.
+    if not allow_unknown:
+        wide = cv2.morphologyEx(unknown.astype(np.uint8), cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))
+        blocked |= cv2.distanceTransform((1 - wide).astype(np.uint8), cv2.DIST_L2, 5) * resolution < margin
 
     closeness = np.clip((comfort - clearance) / max(comfort - margin, 1e-6), 0.0, 1.0)
     cost = (1.0 + 3.0 * closeness).astype(np.float32)

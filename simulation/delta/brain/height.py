@@ -101,15 +101,29 @@ class Height:
         """How high the drone's underside is above the floor."""
         return max(0.0, self.lens - self.ground_lens)
 
-    def update(self, reading, stamp, climb_rate=None):
+    def update(self, reading, stamp, climb_rate=None, landed=False):
         """Take one rangefinder reading (metres, or None) and return the
         altitude it implies. `climb_rate` is the flight controller's vertical
-        speed, m/s, up positive, or None if there is none."""
+        speed, m/s, up positive, or None if there is none. `landed` is the
+        flight controller's own word that the drone is resting on what is
+        under it (PX4's land detector): the height is then known, whatever
+        the rangefinders say or do not -- a laser cannot read under 20 cm,
+        and with nothing else to hold it the height drifted a metre on the
+        climb rate alone (~/delta-speedtest/height_ablation.py)."""
         self.reading = reading
 
         stamp = float(stamp)
         dt = 0.0 if self._stamp is None else max(0.0, stamp - self._stamp)
         self._stamp = stamp
+
+        # Resting, and too close to what it rests on for the rangefinder to
+        # answer: the lenses are their own height above that. (Resting on a
+        # table's edge with the beam past it, the rangefinder does answer,
+        # with the floor -- and is used, below, as ever.)
+        if landed and reading is None:
+            self.lens = self.ground_lens + max(0.0, self.surface)
+            self._above = None
+            return self.altitude
 
         # How far the drone itself rose since the last update, if known.
         rose = None if climb_rate is None else float(climb_rate) * dt

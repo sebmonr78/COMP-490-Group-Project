@@ -11,6 +11,9 @@ the rig is, the pictures come back through shared memory.
 The pictures are the same: the same house, the same cameras, the same pose.
 What is not in this copy of the world is the drone itself -- its lenses sit
 at its centre, inside the shell, which never shows in them anyway.
+
+The lidar's ring is cast here too, when the window asks for it: 360 rays,
+~10 ms, that the window's loop would otherwise pay ten times a second.
 """
 
 import multiprocessing
@@ -53,7 +56,7 @@ def _slot_views(buffer, layout):
 class RigProcess:
     """Start it, ask it for a frame, collect the frame a loop or two later."""
 
-    def __init__(self, stage, true_depth):
+    def __init__(self, stage, true_depth, lidar=None):
         from delta import rig as rig_module
 
         width, height = rig_module.load().resolution(stage)
@@ -66,7 +69,7 @@ class RigProcess:
         context = multiprocessing.get_context("spawn")
         self._connection, child = context.Pipe()
         self._process = context.Process(
-            target=_serve, args=(child, self._memory.name, stage, true_depth),
+            target=_serve, args=(child, self._memory.name, stage, true_depth, lidar),
             daemon=True, name="delta-cameras",
         )
         self._process.start()
@@ -88,28 +91,31 @@ class RigProcess:
                     self.failed = message
                     self.ready = False
                 else:
-                    frame_id, slot = message
+                    frame_id, slot, ranges = message
                     self.busy = None
                     # Copied out: the slot is drawn into again SLOTS frames on.
-                    return {name: picture.copy() for name, picture in self._slots[slot].items()}
+                    seen = {name: picture.copy() for name, picture in self._slots[slot].items()}
+
+                    if ranges is not None:
+                        seen["lidar"] = ranges
+
+                    return seen
         except (EOFError, OSError) as error:
             self.failed = f"the camera process stopped ({error!r})"
             self.ready = False
 
         return None
 
-    def request(self, frame_id, translation, rotation_wxyz):
-        """Draw the rig's pictures from here (the rig agent's pose)."""
+    def request(self, frame_id, translation, rotation_wxyz, lidar=None, movers=None, furniture=None):
+        """Draw the rig's pictures from here (the rig agent's pose) -- and,
+        given `lidar` as (the sphere's centre, the head's heading), cast the
+        lidar's ring from there. `movers` (movers.Movers.poses()) are put
+        where the window's are first, so the pictures show them; so is
+        `furniture` (the House lab editor's list, furniture.py), sent only
+        when it changed: (floor, list)."""
         self.busy = frame_id
-        self._connection.send((frame_id, frame_id % SLOTS, list(translation), list(rotation_wxyz)))
-
-    def rearrange(self, ops):
-        """Move the furniture as the window's house was (house_objects.apply_ops).
-
-        Sent before the first frame is asked for, so no picture is ever drawn
-        of the house as it was."""
-        if ops:
-            self._connection.send(("rearrange", ops))
+        self._connection.send((frame_id, frame_id % SLOTS, list(translation), list(rotation_wxyz), lidar, movers,
+                               furniture))
 
     def close(self):
         try:
@@ -126,13 +132,14 @@ class RigProcess:
         self._memory.unlink()
 
 
-def _serve(connection, memory_name, stage, true_depth):
+def _serve(connection, memory_name, stage, true_depth, lidar_spec=None):
     """The camera process: the house, the rig, and nothing else."""
     try:
         import magnum as mn
 
         from delta import rig as rig_module
-        from delta.sim import SENSORS, create_simulator, load_project_config, resolve_dataset_paths
+        from delta.movers import mirror
+        from delta.sim import SENSORS, Lidar, create_simulator, load_project_config, resolve_dataset_paths
 
         config = load_project_config()
         _, dataset_config, scene_file, _ = resolve_dataset_paths(config)
@@ -147,6 +154,10 @@ def _serve(connection, memory_name, stage, true_depth):
         left, right = rig.stereo_pair
         sources = {"left": rig.rgb_uuid(left), "right": rig.rgb_uuid(right), "true_depth": rig.depth_uuid(left)}
         node = simulator.agents[SENSORS].scene_node
+        # No drone in this copy of the house: nothing of its own to skip.
+        lidar = Lidar(lidar_spec, simulator, seed=11) if lidar_spec else None
+        movers = {}
+        furniture = {}              # the House lab's moves (furniture.py), once any come
         connection.send("ready")
     except Exception as error:      # anything at all: say so, and the window draws them itself
         connection.send(f"the camera process could not start: {error!r}")
@@ -161,13 +172,12 @@ def _serve(connection, memory_name, stage, true_depth):
         if message is None:
             break
 
-        if message[0] == "rearrange":
-            from delta.house_objects import apply_ops
+        frame_id, slot, translation, (w, x, y, z), lidar_pose, mover_poses, moved = message
+        mirror(simulator, mover_poses, movers)
 
-            apply_ops(simulator, message[1])
-            continue
-
-        frame_id, slot, translation, (w, x, y, z) = message
+        if moved is not None:
+            from delta.furniture import mirror as mirror_furniture
+            mirror_furniture(simulator, scene_file, moved[0], moved[1], furniture)
         node.translation = mn.Vector3(*translation)
         node.rotation = mn.Quaternion(mn.Vector3(x, y, z), w)
 
@@ -177,7 +187,8 @@ def _serve(connection, memory_name, stage, true_depth):
             seen = observations[sources[name]]
             picture[...] = np.squeeze(seen) if name == "true_depth" else seen[..., :3]
 
-        connection.send((frame_id, slot))
+        ranges = lidar.scan(*lidar_pose) if lidar is not None and lidar_pose is not None else None
+        connection.send((frame_id, slot, ranges))
 
     simulator.close()
     memory.close()

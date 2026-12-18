@@ -19,23 +19,41 @@ import sys
 # alone can turn a fitting model into an out-of-memory error.
 os.environ.setdefault("PYTORCH_ALLOC_CONF", "expandable_segments:True")
 
+from delta.brain import config
+
+# How many threads the brain's number crunching may use: brain.json `threads`.
+# Unset, PyTorch, NumPy's BLAS and OpenCV each start one worker per hardware
+# thread -- 20 on the i9 -- and idle workers spin instead of sleeping.
+# Measured with Depth Anything: twenty threads at a steady 25% each, five cores
+# busy waiting, taken from the window beside it. Each library reads these once,
+# when it loads, so they are set before anything below imports one (config
+# reads JSON and nothing else). A value already in the environment wins.
+THREADS = str(int(config.load().threads))
+
+for _name in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENCV_FOR_THREADS_NUM"):
+    os.environ.setdefault(_name, THREADS)
+
+# NumPy's BLAS gets one thread, whatever `threads` says. The brain's matrices
+# are 3 x 3 poses and scans of a few hundred points: more threads compute
+# nothing faster, and OpenBLAS's idle ones spin. Measured: the lidar SLAM
+# takes 1% of a core at 9.5 frames a second with one BLAS thread and 208%
+# with four (~/delta-speedtest/blas_spin.py), and the whole brain 4 cores
+# where its own loops used under one.
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
+
+os.environ.setdefault("OMP_WAIT_POLICY", "PASSIVE")
+
 from delta import rig as rig_module
 from delta import wire
-from delta.brain import config
 from delta.brain.loop import Brain
 
 
 def main():
     parser = argparse.ArgumentParser(description="The glasses' brain.")
     parser.add_argument("--port", type=int, default=None)
-    parser.add_argument("--memory", default=None,
-                        help="the folder its map is kept in (default: brain.json's memory.directory); "
-                             "run_drone.sh gives each run its own, so several can run at once")
     args = parser.parse_args()
 
     settings = config.load()
-    if args.memory:
-        settings["memory"]["directory"] = args.memory
     rig = rig_module.load()
 
     left = rig.camera(rig.stereo_pair[0])

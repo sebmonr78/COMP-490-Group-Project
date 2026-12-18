@@ -1,0 +1,1383 @@
+[
+  {
+    "wait_for": "ready",
+    "timeout": 300
+  },
+  {
+    "wait": 3
+  },
+  {
+    "tilt": -15
+  },
+  {
+    "label": "scan 1: drive"
+  },
+  {
+    "goto": [
+      -1.799,
+      -12.651
+    ]
+  },
+  {
+    "label": "scan 1: on the floor, looking down"
+  },
+  {
+    "tilt": -15
+  },
+  {
+    "turn": 360,
+    "speed": 45
+  },
+  {
+    "label": "scan 1: up to 0.9 m, level"
+  },
+  {
+    "tilt": 5
+  },
+  {
+    "fly": 0.9
+  },
+  {
+    "turn": 360,
+    "speed": 45
+  },
+  {
+    "label": "scan 1: up to 1.45 m, looking up"
+  },
+  {
+    "tilt": 30
+  },
+  {
+    "fly": 1.45
+  },
+  {
+    "turn": 360,
+    "speed": 45
+  },
+  {
+    "label": "scan 1: land"
+  },
+  {
+    "land": true
+  },
+  {
+    "tilt": -15
+  },
+  {
+    "label": "scan 2: drive"
+  },
+  {
+    "goto": [
+      -1.799,
+      -11.151
+    ]
+  },
+  {
+    "label": "scan 2: on the floor, looking down"
+  },
+  {
+    "tilt": -15
+  },
+  {
+    "turn": 360,
+    "speed": 45
+  },
+  {
+    "label": "scan 2: up to 0.9 m, level"
+  },
+  {
+    "tilt": 5
+  },
+  {
+    "fly": 0.9
+  },
+  {
+    "turn": 360,
+    "speed": 45
+  },
+  {
+    "label": "scan 2: up to 1.45 m, looking up"
+  },
+  {
+    "tilt": 30
+  },
+  {
+    "fly": 1.45
+  },
+  {
+    "turn": 360,
+    "speed": 45
+  },
+  {
+    "label": "scan 2: land"
+  },
+  {
+    "land": true
+  },
+  {
+    "tilt": -15
+  },
+  {
+    "label": "scan 3: drive"
+  },
+  {
+    "goto": [
+      -1.799,
+      -8.521
+    ]
+  },
+  {
+    "label": "scan 3: on the floor, looking down"
+  },
+  {
+    "tilt": -15
+  },
+  {
+    "turn": 360,
+    "speed": 45
+  },
+  {
+    "label": "scan 3: up to 0.9 m, level"
+  },
+  {
+    "tilt": 5
+  },
+  {
+    "fly": 0.9
+  },
+  {
+    "turn": 360,
+    "speed": 45
+  },
+  {
+    "label": "scan 3: up to 1.45 m, looking up"
+  },
+  {
+    "tilt": 30
+  },
+  {
+    "fly": 1.45
+  },
+  {
+    "turn": 360,
+    "speed": 45
+  },
+  {
+    "label": "scan 3: land"
+  },
+  {
+    "land": true
+  },
+  {
+    "tilt": -15
+  },
+  {
+    "label": "scan 4: drive"
+  },
+  {
+    "goto": [
+      -4.245,
+      -8.331
+    ]
+  },
+  {
+    "label": "scan 4: on the floor, looking down"
+  },
+  {
+    "tilt": -15
+  },
+  {
+    "turn": 360,
+    "speed": 45
+  },
+  {
+    "label": "scan 4: up to 0.9 m, level"
+  },
+  {
+    "tilt": 5
+  },
+  {
+    "fly": 0.9
+  },
+  {
+    "turn": 360,
+    "speed": 45
+  },
+  {
+    "label": "scan 4: up to 1.45 m, looking up"
+  },
+  {
+    "tilt": 30
+  },
+  {
+    "fly": 1.45
+  },
+  {
+    "turn": 360,
+    "speed": 45
+  },
+  {
+    "label": "scan 4: land"
+  },
+  {
+    "land": true
+  },
+  {
+    "tilt": -15
+  },
+  {
+    "label": "scan 5: drive"
+  },
+  {
+    "goto": [
+      -3.204,
+      -6.767
+    ]
+  },
+  {
+    "label": "scan 5: on the floor, looking down"
+  },
+  {
+    "tilt": -15
+  },
+  {
+    "turn": 360,
+    "speed": 45
+  },
+  {
+    "label": "scan 5: up to 0.9 m, level"
+  },
+  {
+    "tilt": 5
+  },
+  {
+    "fly": 0.9
+  },
+  {
+    "turn": 360,
+    "speed": 45
+  },
+  {
+    "label": "scan 5: up to 1.45 m, looking up"
+  },
+  {
+    "tilt": 30
+  },
+  {
+    "fly": 1.45
+  },
+  {
+    "turn": 360,
+    "speed": 45
+  },
+  {
+    "label": "scan 5: land"
+  },
+  {
+    "land": true
+  },
+  {
+    "tilt": -15
+  },
+  {
+    "label": "scan 6: drive"
+  },
+  {
+    "goto": [
+      -1.845,
+      -5.426
+    ]
+  },
+  {
+    "label": "scan 6: on the floor, looking down"
+  },
+  {
+    "tilt": -15
+  },
+  {
+    "turn": 360,
+    "speed": 45
+  },
+  {
+    "label": "scan 6: up to 0.9 m, level"
+  },
+  {
+    "tilt": 5
+  },
+  {
+    "fly": 0.9
+  },
+  {
+    "turn": 360,
+    "speed": 45
+  },
+  {
+    "label": "scan 6: up to 1.45 m, looking up"
+  },
+  {
+    "tilt": 30
+  },
+  {
+    "fly": 1.45
+  },
+  {
+    "turn": 360,
+    "speed": 45
+  },
+  {
+    "label": "scan 6: land"
+  },
+  {
+    "land": true
+  },
+  {
+    "tilt": -15
+  },
+  {
+    "label": "scan 7: drive"
+  },
+  {
+    "goto": [
+      -3.119,
+      -3.75
+    ]
+  },
+  {
+    "label": "scan 7: on the floor, looking down"
+  },
+  {
+    "tilt": -15
+  },
+  {
+    "turn": 360,
+    "speed": 45
+  },
+  {
+    "label": "scan 7: up to 0.9 m, level"
+  },
+  {
+    "tilt": 5
+  },
+  {
+    "fly": 0.9
+  },
+  {
+    "turn": 360,
+    "speed": 45
+  },
+  {
+    "label": "scan 7: up to 1.45 m, looking up"
+  },
+  {
+    "tilt": 30
+  },
+  {
+    "fly": 1.45
+  },
+  {
+    "turn": 360,
+    "speed": 45
+  },
+  {
+    "label": "scan 7: land"
+  },
+  {
+    "land": true
+  },
+  {
+    "tilt": -15
+  },
+  {
+    "label": "scan 8: drive"
+  },
+  {
+    "goto": [
+      -4.095,
+      -3.326
+    ]
+  },
+  {
+    "label": "scan 8: on the floor, looking down"
+  },
+  {
+    "tilt": -15
+  },
+  {
+    "turn": 360,
+    "speed": 45
+  },
+  {
+    "label": "scan 8: up to 0.9 m, level"
+  },
+  {
+    "tilt": 5
+  },
+  {
+    "fly": 0.9
+  },
+  {
+    "turn": 360,
+    "speed": 45
+  },
+  {
+    "label": "scan 8: up to 1.45 m, looking up"
+  },
+  {
+    "tilt": 30
+  },
+  {
+    "fly": 1.45
+  },
+  {
+    "turn": 360,
+    "speed": 45
+  },
+  {
+    "label": "scan 8: land"
+  },
+  {
+    "land": true
+  },
+  {
+    "tilt": -15
+  },
+  {
+    "label": "scan 9: drive"
+  },
+  {
+    "goto": [
+      -4.095,
+      -2.25
+    ]
+  },
+  {
+    "label": "scan 9: on the floor, looking down"
+  },
+  {
+    "tilt": -15
+  },
+  {
+    "turn": 360,
+    "speed": 45
+  },
+  {
+    "label": "scan 9: up to 0.9 m, level"
+  },
+  {
+    "tilt": 5
+  },
+  {
+    "fly": 0.9
+  },
+  {
+    "turn": 360,
+    "speed": 45
+  },
+  {
+    "label": "scan 9: up to 1.45 m, looking up"
+  },
+  {
+    "tilt": 30
+  },
+  {
+    "fly": 1.45
+  },
+  {
+    "turn": 360,
+    "speed": 45
+  },
+  {
+    "label": "scan 9: land"
+  },
+  {
+    "land": true
+  },
+  {
+    "tilt": -15
+  },
+  {
+    "label": "scan 10: drive"
+  },
+  {
+    "goto": [
+      -1.619,
+      -3.75
+    ]
+  },
+  {
+    "label": "scan 10: on the floor, looking down"
+  },
+  {
+    "tilt": -15
+  },
+  {
+    "turn": 360,
+    "speed": 45
+  },
+  {
+    "label": "scan 10: up to 0.9 m, level"
+  },
+  {
+    "tilt": 5
+  },
+  {
+    "fly": 0.9
+  },
+  {
+    "turn": 360,
+    "speed": 45
+  },
+  {
+    "label": "scan 10: up to 1.45 m, looking up"
+  },
+  {
+    "tilt": 30
+  },
+  {
+    "fly": 1.45
+  },
+  {
+    "turn": 360,
+    "speed": 45
+  },
+  {
+    "label": "scan 10: land"
+  },
+  {
+    "land": true
+  },
+  {
+    "tilt": -15
+  },
+  {
+    "label": "scan 11: drive"
+  },
+  {
+    "goto": [
+      -6.105,
+      -3.755
+    ]
+  },
+  {
+    "label": "scan 11: on the floor, looking down"
+  },
+  {
+    "tilt": -15
+  },
+  {
+    "turn": 360,
+    "speed": 45
+  },
+  {
+    "label": "scan 11: up to 0.9 m, level"
+  },
+  {
+    "tilt": 5
+  },
+  {
+    "fly": 0.9
+  },
+  {
+    "turn": 360,
+    "speed": 45
+  },
+  {
+    "label": "scan 11: up to 1.45 m, looking up"
+  },
+  {
+    "tilt": 30
+  },
+  {
+    "fly": 1.45
+  },
+  {
+    "turn": 360,
+    "speed": 45
+  },
+  {
+    "label": "scan 11: land"
+  },
+  {
+    "land": true
+  },
+  {
+    "tilt": -15
+  },
+  {
+    "label": "scan 12: drive"
+  },
+  {
+    "goto": [
+      -6.095,
+      -6.718
+    ]
+  },
+  {
+    "label": "scan 12: on the floor, looking down"
+  },
+  {
+    "tilt": -15
+  },
+  {
+    "turn": 360,
+    "speed": 45
+  },
+  {
+    "label": "scan 12: up to 0.9 m, level"
+  },
+  {
+    "tilt": 5
+  },
+  {
+    "fly": 0.9
+  },
+  {
+    "turn": 360,
+    "speed": 45
+  },
+  {
+    "label": "scan 12: up to 1.45 m, looking up"
+  },
+  {
+    "tilt": 30
+  },
+  {
+    "fly": 1.45
+  },
+  {
+    "turn": 360,
+    "speed": 45
+  },
+  {
+    "label": "scan 12: land"
+  },
+  {
+    "land": true
+  },
+  {
+    "tilt": -15
+  },
+  {
+    "label": "scan 13: drive"
+  },
+  {
+    "goto": [
+      -6.095,
+      -8.176
+    ]
+  },
+  {
+    "label": "scan 13: on the floor, looking down"
+  },
+  {
+    "tilt": -15
+  },
+  {
+    "turn": 360,
+    "speed": 45
+  },
+  {
+    "label": "scan 13: up to 0.9 m, level"
+  },
+  {
+    "tilt": 5
+  },
+  {
+    "fly": 0.9
+  },
+  {
+    "turn": 360,
+    "speed": 45
+  },
+  {
+    "label": "scan 13: up to 1.45 m, looking up"
+  },
+  {
+    "tilt": 30
+  },
+  {
+    "fly": 1.45
+  },
+  {
+    "turn": 360,
+    "speed": 45
+  },
+  {
+    "label": "scan 13: land"
+  },
+  {
+    "land": true
+  },
+  {
+    "tilt": -15
+  },
+  {
+    "label": "scan 14: drive"
+  },
+  {
+    "goto": [
+      -3.395,
+      -11.103
+    ]
+  },
+  {
+    "label": "scan 14: on the floor, looking down"
+  },
+  {
+    "tilt": -15
+  },
+  {
+    "turn": 360,
+    "speed": 45
+  },
+  {
+    "label": "scan 14: up to 0.9 m, level"
+  },
+  {
+    "tilt": 5
+  },
+  {
+    "fly": 0.9
+  },
+  {
+    "turn": 360,
+    "speed": 45
+  },
+  {
+    "label": "scan 14: up to 1.45 m, looking up"
+  },
+  {
+    "tilt": 30
+  },
+  {
+    "fly": 1.45
+  },
+  {
+    "turn": 360,
+    "speed": 45
+  },
+  {
+    "label": "scan 14: land"
+  },
+  {
+    "land": true
+  },
+  {
+    "tilt": -15
+  },
+  {
+    "label": "scan 15: drive"
+  },
+  {
+    "goto": [
+      -4.495,
+      -12.906
+    ]
+  },
+  {
+    "label": "scan 15: on the floor, looking down"
+  },
+  {
+    "tilt": -15
+  },
+  {
+    "turn": 360,
+    "speed": 45
+  },
+  {
+    "label": "scan 15: up to 0.9 m, level"
+  },
+  {
+    "tilt": 5
+  },
+  {
+    "fly": 0.9
+  },
+  {
+    "turn": 360,
+    "speed": 45
+  },
+  {
+    "label": "scan 15: up to 1.45 m, looking up"
+  },
+  {
+    "tilt": 30
+  },
+  {
+    "fly": 1.45
+  },
+  {
+    "turn": 360,
+    "speed": 45
+  },
+  {
+    "label": "scan 15: land"
+  },
+  {
+    "land": true
+  },
+  {
+    "tilt": -15
+  },
+  {
+    "label": "scan 16: drive"
+  },
+  {
+    "goto": [
+      -4.495,
+      -14.406
+    ]
+  },
+  {
+    "label": "scan 16: on the floor, looking down"
+  },
+  {
+    "tilt": -15
+  },
+  {
+    "turn": 360,
+    "speed": 45
+  },
+  {
+    "label": "scan 16: up to 0.9 m, level"
+  },
+  {
+    "tilt": 5
+  },
+  {
+    "fly": 0.9
+  },
+  {
+    "turn": 360,
+    "speed": 45
+  },
+  {
+    "label": "scan 16: up to 1.45 m, looking up"
+  },
+  {
+    "tilt": 30
+  },
+  {
+    "fly": 1.45
+  },
+  {
+    "turn": 360,
+    "speed": 45
+  },
+  {
+    "label": "scan 16: land"
+  },
+  {
+    "land": true
+  },
+  {
+    "tilt": -15
+  },
+  {
+    "label": "scan 17: drive"
+  },
+  {
+    "goto": [
+      -5.645,
+      -14.676
+    ]
+  },
+  {
+    "label": "scan 17: on the floor, looking down"
+  },
+  {
+    "tilt": -15
+  },
+  {
+    "turn": 360,
+    "speed": 45
+  },
+  {
+    "label": "scan 17: up to 0.9 m, level"
+  },
+  {
+    "tilt": 5
+  },
+  {
+    "fly": 0.9
+  },
+  {
+    "turn": 360,
+    "speed": 45
+  },
+  {
+    "label": "scan 17: up to 1.45 m, looking up"
+  },
+  {
+    "tilt": 30
+  },
+  {
+    "fly": 1.45
+  },
+  {
+    "turn": 360,
+    "speed": 45
+  },
+  {
+    "label": "scan 17: land"
+  },
+  {
+    "land": true
+  },
+  {
+    "tilt": -15
+  },
+  {
+    "label": "scan 18: drive"
+  },
+  {
+    "goto": [
+      -6.104,
+      -12.382
+    ]
+  },
+  {
+    "label": "scan 18: on the floor, looking down"
+  },
+  {
+    "tilt": -15
+  },
+  {
+    "turn": 360,
+    "speed": 45
+  },
+  {
+    "label": "scan 18: up to 0.9 m, level"
+  },
+  {
+    "tilt": 5
+  },
+  {
+    "fly": 0.9
+  },
+  {
+    "turn": 360,
+    "speed": 45
+  },
+  {
+    "label": "scan 18: up to 1.45 m, looking up"
+  },
+  {
+    "tilt": 30
+  },
+  {
+    "fly": 1.45
+  },
+  {
+    "turn": 360,
+    "speed": 45
+  },
+  {
+    "label": "scan 18: land"
+  },
+  {
+    "land": true
+  },
+  {
+    "tilt": -15
+  },
+  {
+    "label": "scan 19: drive"
+  },
+  {
+    "goto": [
+      -6.134,
+      -10.608
+    ]
+  },
+  {
+    "label": "scan 19: on the floor, looking down"
+  },
+  {
+    "tilt": -15
+  },
+  {
+    "turn": 360,
+    "speed": 45
+  },
+  {
+    "label": "scan 19: up to 0.9 m, level"
+  },
+  {
+    "tilt": 5
+  },
+  {
+    "fly": 0.9
+  },
+  {
+    "turn": 360,
+    "speed": 45
+  },
+  {
+    "label": "scan 19: up to 1.45 m, looking up"
+  },
+  {
+    "tilt": 30
+  },
+  {
+    "fly": 1.45
+  },
+  {
+    "turn": 360,
+    "speed": 45
+  },
+  {
+    "label": "scan 19: land"
+  },
+  {
+    "land": true
+  },
+  {
+    "tilt": -15
+  },
+  {
+    "label": "scan 20: drive"
+  },
+  {
+    "goto": [
+      -1.895,
+      -14.442
+    ]
+  },
+  {
+    "label": "scan 20: on the floor, looking down"
+  },
+  {
+    "tilt": -15
+  },
+  {
+    "turn": 360,
+    "speed": 45
+  },
+  {
+    "label": "scan 20: up to 0.9 m, level"
+  },
+  {
+    "tilt": 5
+  },
+  {
+    "fly": 0.9
+  },
+  {
+    "turn": 360,
+    "speed": 45
+  },
+  {
+    "label": "scan 20: up to 1.45 m, looking up"
+  },
+  {
+    "tilt": 30
+  },
+  {
+    "fly": 1.45
+  },
+  {
+    "turn": 360,
+    "speed": 45
+  },
+  {
+    "label": "scan 20: land"
+  },
+  {
+    "land": true
+  },
+  {
+    "tilt": -15
+  },
+  {
+    "label": "scan 21: drive"
+  },
+  {
+    "goto": [
+      -1.947,
+      -15.942
+    ]
+  },
+  {
+    "label": "scan 21: on the floor, looking down"
+  },
+  {
+    "tilt": -15
+  },
+  {
+    "turn": 360,
+    "speed": 45
+  },
+  {
+    "label": "scan 21: up to 0.9 m, level"
+  },
+  {
+    "tilt": 5
+  },
+  {
+    "fly": 0.9
+  },
+  {
+    "turn": 360,
+    "speed": 45
+  },
+  {
+    "label": "scan 21: up to 1.45 m, looking up"
+  },
+  {
+    "tilt": 30
+  },
+  {
+    "fly": 1.45
+  },
+  {
+    "turn": 360,
+    "speed": 45
+  },
+  {
+    "label": "scan 21: land"
+  },
+  {
+    "land": true
+  },
+  {
+    "tilt": -15
+  },
+  {
+    "label": "scan 22: drive"
+  },
+  {
+    "goto": [
+      -3.203,
+      -16.014
+    ]
+  },
+  {
+    "label": "scan 22: on the floor, looking down"
+  },
+  {
+    "tilt": -15
+  },
+  {
+    "turn": 360,
+    "speed": 45
+  },
+  {
+    "label": "scan 22: up to 0.9 m, level"
+  },
+  {
+    "tilt": 5
+  },
+  {
+    "fly": 0.9
+  },
+  {
+    "turn": 360,
+    "speed": 45
+  },
+  {
+    "label": "scan 22: up to 1.45 m, looking up"
+  },
+  {
+    "tilt": 30
+  },
+  {
+    "fly": 1.45
+  },
+  {
+    "turn": 360,
+    "speed": 45
+  },
+  {
+    "label": "scan 22: land"
+  },
+  {
+    "land": true
+  },
+  {
+    "tilt": -15
+  },
+  {
+    "label": "scan 23: drive"
+  },
+  {
+    "goto": [
+      -3.447,
+      -17.442
+    ]
+  },
+  {
+    "label": "scan 23: on the floor, looking down"
+  },
+  {
+    "tilt": -15
+  },
+  {
+    "turn": 360,
+    "speed": 45
+  },
+  {
+    "label": "scan 23: up to 0.9 m, level"
+  },
+  {
+    "tilt": 5
+  },
+  {
+    "fly": 0.9
+  },
+  {
+    "turn": 360,
+    "speed": 45
+  },
+  {
+    "label": "scan 23: up to 1.45 m, looking up"
+  },
+  {
+    "tilt": 30
+  },
+  {
+    "fly": 1.45
+  },
+  {
+    "turn": 360,
+    "speed": 45
+  },
+  {
+    "label": "scan 23: land"
+  },
+  {
+    "land": true
+  },
+  {
+    "tilt": -15
+  },
+  {
+    "label": "scan 24: drive"
+  },
+  {
+    "goto": [
+      -1.993,
+      -17.511
+    ]
+  },
+  {
+    "label": "scan 24: on the floor, looking down"
+  },
+  {
+    "tilt": -15
+  },
+  {
+    "turn": 360,
+    "speed": 45
+  },
+  {
+    "label": "scan 24: up to 0.9 m, level"
+  },
+  {
+    "tilt": 5
+  },
+  {
+    "fly": 0.9
+  },
+  {
+    "turn": 360,
+    "speed": 45
+  },
+  {
+    "label": "scan 24: up to 1.45 m, looking up"
+  },
+  {
+    "tilt": 30
+  },
+  {
+    "fly": 1.45
+  },
+  {
+    "turn": 360,
+    "speed": 45
+  },
+  {
+    "label": "scan 24: land"
+  },
+  {
+    "land": true
+  },
+  {
+    "tilt": -15
+  },
+  {
+    "label": "scan 25: drive"
+  },
+  {
+    "goto": [
+      -1.799,
+      -12.651
+    ]
+  },
+  {
+    "label": "scan 25: on the floor, looking down"
+  },
+  {
+    "tilt": -15
+  },
+  {
+    "turn": 360,
+    "speed": 45
+  },
+  {
+    "label": "scan 25: up to 0.9 m, level"
+  },
+  {
+    "tilt": 5
+  },
+  {
+    "fly": 0.9
+  },
+  {
+    "turn": 360,
+    "speed": 45
+  },
+  {
+    "label": "scan 25: up to 1.45 m, looking up"
+  },
+  {
+    "tilt": 30
+  },
+  {
+    "fly": 1.45
+  },
+  {
+    "turn": 360,
+    "speed": 45
+  },
+  {
+    "label": "scan 25: land"
+  },
+  {
+    "land": true
+  },
+  {
+    "tilt": -15
+  },
+  {
+    "wait": 3
+  },
+  {
+    "score": "route_map"
+  },
+  {
+    "label": "make sure: the unsure places"
+  },
+  {
+    "explore": 300
+  },
+  {
+    "wait": 4
+  },
+  {
+    "score": "route_explore_map"
+  },
+  {
+    "quit": true
+  }
+]

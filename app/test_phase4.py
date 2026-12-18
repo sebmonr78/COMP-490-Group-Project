@@ -341,7 +341,7 @@ class LoginRequirement(AppTest):
         self.assertGreater(len(self.client.get("/api/drones").json()), 0)
         self.client.post("/api/logout")
         register(self.client, "newbie@example.com")
-        login(self.client, "newbie@example.com", "secret123")
+        login(self.client, "newbie@example.com", "violet tangerine harbor")
         self.assertEqual(self.client.get("/api/drones").json(), [])
         self.assertEqual(self.client.get("/api/sessions").json(), [])
 
